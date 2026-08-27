@@ -17,6 +17,6 @@ test_data = {
 }
 
 
-save_extracted_memories(test_data)
-
-print(load_memory())
+if __name__ == "__main__":
+    save_extracted_memories(test_data)
+    print(load_memory())

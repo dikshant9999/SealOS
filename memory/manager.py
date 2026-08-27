@@ -1,102 +1,81 @@
+"""Local JSON persistence using the validated active SealOS profile."""
+
 import json
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
-# Project root (SealOS/)
-BASE_DIR = Path(__file__).resolve().parent.parent
-
-HISTORY_PATH = BASE_DIR / "data" / "users" / "daksh" / "history.json"
-
-MEMORY_PATH = BASE_DIR / "data" / "users" / "daksh" / "memory.json"
+from core.config import load_settings
 
 
-def load_history():
-    if not HISTORY_PATH.exists():
-        return []
+def profile_paths() -> tuple[Path, Path]:
+    """Return history and memory paths for the configured compatible profile."""
+    user_dir = load_settings().user_dir
+    return user_dir / "history.json", user_dir / "memory.json"
 
 
-    with open(HISTORY_PATH, "r", encoding="utf-8") as file:
-        try:
-            return json.load(file)
-        except json.JSONDecodeError:
-            return []
+def _load_json(path: Path, expected_type: type, default):
+    if not path.exists():
+        return default
+    try:
+        with path.open("r", encoding="utf-8") as file:
+            value = json.load(file)
+        return value if isinstance(value, expected_type) else default
+    except (OSError, json.JSONDecodeError):
+        return default
 
 
-def save_history(history):
-    with open(HISTORY_PATH, "w", encoding="utf-8") as file:
-        json.dump(history, file, indent=4, ensure_ascii=False)
+def _save_json(path: Path, value) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as file:
+        json.dump(value, file, indent=2, ensure_ascii=False)
+        temporary_path = Path(file.name)
+    temporary_path.replace(path)
 
-def load_memory():
-    if not MEMORY_PATH.exists():
-        return {}
 
-    with open(MEMORY_PATH, "r", encoding="utf-8") as file:
-        try:
-            return json.load(file)
-        except json.JSONDecodeError:
-            return {}
+def load_history() -> list[dict]:
+    history_path, _ = profile_paths()
+    return [item for item in _load_json(history_path, list, []) if isinstance(item, dict)]
 
-def save_memory(memory):
-    with open(MEMORY_PATH, "w", encoding="utf-8") as file:
-        json.dump(memory, file, indent=4, ensure_ascii=False)
 
-def remember(category, key, value):
+def save_history(history: list[dict]) -> None:
+    history_path, _ = profile_paths()
+    _save_json(history_path, history)
+
+
+def load_memory() -> dict:
+    _, memory_path = profile_paths()
+    memory = _load_json(memory_path, dict, {})
+    return {category: values for category, values in memory.items() if isinstance(values, dict)}
+
+
+def save_memory(memory: dict) -> None:
+    _, memory_path = profile_paths()
+    _save_json(memory_path, memory)
+
+
+def remember(category: str, key: str, value) -> None:
     memory = load_memory()
-
-    if category not in memory:
-        memory[category] = {}
-
-    # These keys can contain multiple values
-    multi_value_keys = {
-        "hobby",
-        "favorite_game",
-        "favorite_food",
-        "favorite_movie",
-        "favorite_anime",
-        "interest",
-        "skill"
-    }
-
+    category_values = memory.setdefault(category, {})
+    multi_value_keys = {"hobby", "favorite_game", "favorite_food", "favorite_movie", "favorite_anime", "interest", "skill"}
     if key in multi_value_keys:
-
-        if key not in memory[category]:
-            memory[category][key] = [value]
-
-        else:
-            existing = memory[category][key]
-
-            # Convert old single value into a list
-            if not isinstance(existing, list):
-                existing = [existing]
-
-            # Don't store duplicates
-            if value not in existing:
-                existing.append(value)
-
-            memory[category][key] = existing
-
+        existing = category_values.get(key, [])
+        existing = existing if isinstance(existing, list) else [existing]
+        if value not in existing:
+            existing.append(value)
+        category_values[key] = existing
     else:
-        # Normal memories are single values
-        memory[category][key] = value
-
+        category_values[key] = value
     save_memory(memory)
 
-def save_extracted_memories(extracted):
-    memories = extracted.get("memories", [])
 
-    for memory in memories:
-        category = memory.get("category")
-        key = memory.get("key")
-        value = memory.get("value")
-
-        if not category or not key or value is None:
+def save_extracted_memories(extracted: dict) -> None:
+    for item in extracted.get("memories", []):
+        if not isinstance(item, dict):
             continue
+        category, key, value = item.get("category"), item.get("key"), item.get("value")
+        if isinstance(category, str) and isinstance(key, str) and key and value is not None:
+            remember(category, key, value)
 
-        remember(category, key, value)
 
-def recall(category, key):
-    memory = load_memory()
-
-    if category not in memory:
-        return None
-
-    return memory[category].get(key)
+def recall(category: str, key: str):
+    return load_memory().get(category, {}).get(key)

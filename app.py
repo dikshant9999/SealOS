@@ -10,7 +10,7 @@ while True:
 
     message = input("\nYou: ")
 
-    if message.lower() == "exit":
+    if message.lower().strip() in {"exit", "quit"}:
         break
 
     reply = brain.chat(message)

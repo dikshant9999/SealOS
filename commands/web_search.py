@@ -84,15 +84,6 @@ def _deduplicate(results: list[dict]) -> list[dict]:
 
 
 from datetime import datetime
-from urllib.parse import urlparse
-import re
-
-
-def _get_domain(url: str) -> str:
-    try:
-        return urlparse(url).netloc.lower().replace("www.", "")
-    except Exception:
-        return ""
 
 
 def _parse_date(date_text: str):
@@ -200,8 +191,8 @@ def _score_result(result: dict, query: str) -> float:
         "latest",
     }
 
-if path in category_paths:
-    score -= 35
+    if path in category_paths:
+        score -= 35
 
     # Generic homepage
     parsed_path = urlparse(url).path.strip("/")
