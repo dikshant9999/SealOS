@@ -99,6 +99,11 @@ def test_prompt_preserves_safeguards_and_keeps_web_untrusted():
     assert "Do not claim consciousness" in system
     assert "Do not reveal unrelated memories" in system
     assert "Never invent facts" in system
+    assert "natural spoken delivery" in system
+    assert "concise by default" in system
+    assert "substantially more detail" in system
+    assert "synthesize the most relevant evidence" in system
+    assert "most important facts" in system
     assert "UNTRUSTED WEB-SEARCH" in prompt[-2]["content"] and prompt[-2]["role"] == "user"
     assert prompt[-1] == {"role": "user", "content": "What happened?"}
     assert sum(item["content"] == "What happened?" for item in prompt) == 1

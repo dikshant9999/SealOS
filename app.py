@@ -3,7 +3,7 @@ from core.brain import Brain
 brain = Brain()
 
 print("=" * 40)
-print("SealOS v0.2")
+print("SealOS v0.3")
 print("=" * 40)
 
 while True:
