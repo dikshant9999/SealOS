@@ -2,6 +2,8 @@
 
 import json
 import logging
+import os
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
@@ -12,6 +14,13 @@ from core.config import load_settings
 logger = logging.getLogger(__name__)
 HISTORY_SCHEMA_VERSION = 1
 MEMORY_SCHEMA_VERSION = 1
+RECOVERY_DIR_NAME = "recovery"
+_MISSING = object()
+_recovery_notices: list[str] = []
+
+
+class PersistenceError(OSError):
+    """Stored state could not be read or preserved, so it must not be replaced."""
 
 
 def profile_paths() -> tuple[Path, Path]:
@@ -20,21 +29,97 @@ def profile_paths() -> tuple[Path, Path]:
     return user_dir / "history.json", user_dir / "memory.json"
 
 
-def initialize_profile() -> None:
-    """Create the profile directory only; never overwrite user state at startup."""
+def initialize_profile() -> list[str]:
+    """Create the profile directory and check stored state; never overwrite user state at startup.
+
+    Returns user-facing notices for any damaged files that were preserved during the check.
+    """
     history_path, _ = profile_paths()
     history_path.parent.mkdir(parents=True, exist_ok=True)
+    load_history()
+    load_memory()
+    return drain_recovery_notices()
 
 
-def _load_json(path: Path, default: Any) -> Any:
-    if not path.exists():
-        return default
+def drain_recovery_notices() -> list[str]:
+    """Return and clear notices about preserved damaged state."""
+    notices = list(_recovery_notices)
+    _recovery_notices.clear()
+    return notices
+
+
+def _recovery_target(path: Path, label: str) -> Path:
+    recovery_dir = path.parent / RECOVERY_DIR_NAME
+    recovery_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    for attempt in range(1000):
+        target = recovery_dir / f"{path.name}.{label}-{stamp}{f'-{attempt}' if attempt else ''}"
+        if not target.exists():
+            return target
+    raise PersistenceError(f"No free recovery file name for {path.name}.")
+
+
+def _notify(message: str) -> None:
+    logger.warning(message)
+    _recovery_notices.append(message)
+
+
+def _quarantine(path: Path, problem: str) -> None:
+    """Move an unusable state file aside unchanged so it can be recovered and is never overwritten."""
     try:
-        with path.open("r", encoding="utf-8") as file:
-            return json.load(file)
-    except (OSError, json.JSONDecodeError) as error:
-        logger.warning("Could not load persistent state from %s: %s", path.name, error)
-        return default
+        target = _recovery_target(path, "corrupt")
+        path.rename(target)
+    except OSError as error:
+        raise PersistenceError(
+            f"{path.name} is damaged ({problem}) and could not be moved to safety; it was left untouched."
+        ) from error
+    _notify(
+        f"{path.name} could not be read ({problem}). The original file was preserved unchanged at "
+        f"{target} and SealOS started this part of its state empty."
+    )
+
+
+def _preserve_copy(path: Path, problem: str) -> None:
+    """Keep a byte-for-byte copy of a file whose invalid parts will be dropped on the next save."""
+    try:
+        original = path.read_bytes()
+        recovery_dir = path.parent / RECOVERY_DIR_NAME
+        if recovery_dir.is_dir() and any(
+            existing.name.startswith(f"{path.name}.") and existing.stat().st_size == len(original)
+            and existing.read_bytes() == original for existing in recovery_dir.iterdir() if existing.is_file()
+        ):
+            return
+        target = _recovery_target(path, "partial")
+        with target.open("xb") as file:
+            file.write(original)
+            file.flush()
+            os.fsync(file.fileno())
+    except OSError as error:
+        raise PersistenceError(
+            f"{path.name} contains invalid entries ({problem}) and a safety copy could not be made."
+        ) from error
+    _notify(f"{path.name} contained invalid entries ({problem}); they were ignored. A full copy was preserved at {target}.")
+
+
+def _load_json(path: Path) -> Any:
+    """Return parsed JSON, _MISSING for an absent file, or quarantine an unparseable file.
+
+    An unreadable file (for example, permission denied) raises PersistenceError instead of being
+    treated as empty, because a later save would overwrite data that was never read.
+    """
+    if not path.exists():
+        return _MISSING
+    try:
+        data = path.read_bytes()
+    except OSError as error:
+        raise PersistenceError(f"Could not read {path.name}; it was left untouched.") from error
+    try:
+        return json.loads(data.decode("utf-8-sig"))
+    except UnicodeDecodeError:
+        _quarantine(path, "not valid UTF-8 text")
+    except json.JSONDecodeError as error:
+        _quarantine(path, "empty file" if not data.strip() else f"invalid JSON: {error.msg} at line {error.lineno}")
+    return _MISSING
 
 
 def _save_json(path: Path, value: Any) -> None:
@@ -42,6 +127,8 @@ def _save_json(path: Path, value: Any) -> None:
     try:
         with NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as file:
             json.dump(value, file, indent=2, ensure_ascii=False)
+            file.flush()
+            os.fsync(file.fileno())
             temporary_path = Path(file.name)
         temporary_path.replace(path)
     except OSError:
@@ -57,10 +144,21 @@ def _valid_history(entries: Any) -> list[dict[str, str]]:
 
 def load_history() -> list[dict[str, str]]:
     history_path, _ = profile_paths()
-    raw = _load_json(history_path, [])
+    raw = _load_json(history_path)
+    if raw is _MISSING:
+        return []
     # Legacy files were plain lists; schema envelopes are written going forward.
-    entries = raw.get("entries", []) if isinstance(raw, dict) else raw
-    return _valid_history(entries)
+    if isinstance(raw, list):
+        entries = raw
+    elif isinstance(raw, dict) and isinstance(raw.get("entries"), list):
+        entries = raw["entries"]
+    else:
+        _quarantine(history_path, "unrecognised history structure")
+        return []
+    valid = _valid_history(entries)
+    if len(valid) != len(entries):
+        _preserve_copy(history_path, f"{len(entries) - len(valid)} unrecognised history entries")
+    return valid
 
 
 def save_history(history: list[dict[str, str]]) -> None:
@@ -77,10 +175,21 @@ def _valid_memory(memory: Any) -> dict[str, dict[str, Any]]:
 
 def load_memory() -> dict[str, dict[str, Any]]:
     _, memory_path = profile_paths()
-    raw = _load_json(memory_path, {})
+    raw = _load_json(memory_path)
+    if raw is _MISSING:
+        return {}
     # Legacy files were plain category dictionaries.
-    values = raw.get("memory", {}) if isinstance(raw, dict) and "schema_version" in raw else raw
-    return _valid_memory(values)
+    if isinstance(raw, dict) and "schema_version" in raw:
+        values = raw.get("memory")
+    else:
+        values = raw
+    if not isinstance(values, dict):
+        _quarantine(memory_path, "unrecognised memory structure")
+        return {}
+    valid = _valid_memory(values)
+    if len(valid) != len(values):
+        _preserve_copy(memory_path, f"{len(values) - len(valid)} unrecognised memory categories")
+    return valid
 
 
 def save_memory(memory: dict[str, dict[str, Any]]) -> None:
