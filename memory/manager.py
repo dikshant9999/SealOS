@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 HISTORY_SCHEMA_VERSION = 1
 MEMORY_SCHEMA_VERSION = 2
 RECOVERY_DIR_NAME = "recovery"
+HISTORY_ARCHIVE_DIR_NAME = "history-archive"
 _MISSING = object()
 _recovery_notices: list[str] = []
 
@@ -149,18 +150,38 @@ def _valid_history(entries: Any) -> list[dict[str, str]]:
     return [item for item in entries if isinstance(item, dict) and item.get("role") in {"user", "assistant", "system"} and isinstance(item.get("content"), str)]
 
 
-def load_history() -> list[dict[str, str]]:
-    history_path, _ = profile_paths()
-    raw = _load_json(history_path)
+def _envelope_version(path: Path, raw: dict, supported: int) -> int | None:
+    """Validate an envelope's schema_version: refuse newer formats, quarantine nonsense (returns None)."""
+    version = raw["schema_version"]
+    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+        _quarantine(path, "unrecognised schema version")
+        return None
+    if version > supported:
+        raise PersistenceError(f"{path.name} was written by a newer SealOS (format {version}); it was left untouched.")
+    return version
+
+
+def _read_history_entries(path: Path) -> list | None:
+    """Raw entry list from a legacy or versioned history file; None if missing or quarantined."""
+    raw = _load_json(path)
     if raw is _MISSING:
-        return []
+        return None
     # Legacy files were plain lists; schema envelopes are written going forward.
     if isinstance(raw, list):
-        entries = raw
-    elif isinstance(raw, dict) and isinstance(raw.get("entries"), list):
-        entries = raw["entries"]
-    else:
-        _quarantine(history_path, "unrecognised history structure")
+        return raw
+    if isinstance(raw, dict) and "schema_version" in raw:
+        if _envelope_version(path, raw, HISTORY_SCHEMA_VERSION) is None:
+            return None
+        if isinstance(raw.get("entries"), list):
+            return raw["entries"]
+    _quarantine(path, "unrecognised history structure")
+    return None
+
+
+def load_history() -> list[dict[str, str]]:
+    history_path, _ = profile_paths()
+    entries = _read_history_entries(history_path)
+    if entries is None:
         return []
     valid = _valid_history(entries)
     if len(valid) != len(entries):
@@ -168,10 +189,38 @@ def load_history() -> list[dict[str, str]]:
     return valid
 
 
-def save_history(history: list[dict[str, str]]) -> None:
+def history_archive_dir() -> Path:
     history_path, _ = profile_paths()
-    entries = _valid_history(history)[-load_settings().history_limit:]
+    return history_path.parent / HISTORY_ARCHIVE_DIR_NAME
+
+
+def _archive_history(entries: list[dict[str, str]], month: str) -> None:
+    """Append entries to the monthly archive. Written before history is trimmed, so a crash can
+    at worst duplicate archived entries, never lose them."""
+    path = history_archive_dir() / f"{month}.json"
+    existing = _read_history_entries(path) or []
+    _save_json(path, {"schema_version": HISTORY_SCHEMA_VERSION, "entries": [*existing, *entries]})
+
+
+def save_history(history: list[dict[str, str]], *, now: datetime | None = None) -> None:
+    """Save the most recent messages; older ones are moved to history-archive/<YYYY-MM>.json, never dropped."""
+    history_path, _ = profile_paths()
+    entries = _valid_history(history)
+    limit = load_settings().history_limit
+    if len(entries) > limit:
+        month = (now or datetime.now(timezone.utc)).strftime("%Y-%m")
+        _archive_history(entries[:-limit], month)
+        entries = entries[-limit:]
     _save_json(history_path, {"schema_version": HISTORY_SCHEMA_VERSION, "entries": entries})
+
+
+def load_history_archive() -> list[dict[str, str]]:
+    """All archived messages, oldest month first."""
+    folder = history_archive_dir()
+    archived: list[dict[str, str]] = []
+    for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+        archived.extend(_valid_history(_read_history_entries(path) or []))
+    return archived
 
 
 def _valid_memory(memory: Any) -> dict[str, dict[str, Any]]:
@@ -188,14 +237,9 @@ def _read_memory_document() -> tuple[dict[str, dict[str, Any]], dict[str, dict[s
         return {}, {}, MEMORY_SCHEMA_VERSION
     # Legacy files were plain category dictionaries; v1 added an envelope; v2 adds provenance.
     if isinstance(raw, dict) and "schema_version" in raw:
-        version = raw["schema_version"]
-        if not isinstance(version, int) or isinstance(version, bool) or version < 1:
-            _quarantine(memory_path, "unrecognised schema version")
+        version = _envelope_version(memory_path, raw, MEMORY_SCHEMA_VERSION)
+        if version is None:
             return {}, {}, MEMORY_SCHEMA_VERSION
-        if version > MEMORY_SCHEMA_VERSION:
-            raise PersistenceError(
-                f"{memory_path.name} was written by a newer SealOS (format {version}); it was left untouched."
-            )
         values, provenance = raw.get("memory"), raw.get("provenance", {})
     else:
         version, values, provenance = 0, raw, {}
