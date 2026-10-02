@@ -1,8 +1,8 @@
-"""Conservatively extract durable, user-approved conversation memories."""
+"""Extract the facts a user explicitly asked SealOS to remember."""
 
 import json
 
-from llm.ollama_client import LLMError, generate
+from llm.ollama_client import generate
 
 
 SYSTEM_PROMPT = """You are the SealOS Memory Extractor. Return JSON only; never explain or use markdown.
@@ -10,8 +10,8 @@ SYSTEM_PROMPT = """You are the SealOS Memory Extractor. Return JSON only; never 
 Extract only durable information that can genuinely improve future conversations:
 name, age, birthday, stable preferences, hobbies, profession, long-term projects,
 skills, location, and important people/relationships. Do not guess or infer facts.
-Never save passwords, tokens, financial details, health details, precise addresses,
-or other sensitive information unless the user explicitly asks SealOS to remember it.
+The user has explicitly asked SealOS to remember something; extract only what they asked.
+Never save passwords, access tokens, card or bank account numbers, or government ID numbers.
 
 Do NOT remember greetings, questions, casual chat, temporary activities, one-time
 events, random statements, or information about the AI. "I am eating pizza" is not
@@ -28,14 +28,14 @@ _ALLOWED_CATEGORIES = {"personal", "preferences", "projects", "people", "facts"}
 
 
 def extract_memory(message: str, *, generator=generate) -> dict:
-    """Return validated memories; model and JSON failures are non-critical."""
+    """Return validated memories. Unusable model output means nothing to save; LLMError propagates."""
+    text = generator([
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": message},
+    ])
     try:
-        text = generator([
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": message},
-        ])
         result = json.loads(text)
-    except (LLMError, json.JSONDecodeError, TypeError):
+    except (json.JSONDecodeError, TypeError):
         return {"memories": []}
 
     memories = result.get("memories") if isinstance(result, dict) else None

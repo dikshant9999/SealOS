@@ -37,6 +37,7 @@ class Settings:
     llm_timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS
     ollama_health_timeout_seconds: float = DEFAULT_OLLAMA_HEALTH_TIMEOUT_SECONDS
     ollama_host: str | None = None
+    web_search_enabled: bool = True
 
 
 def _validate_user_id(user_id: str, users_dir: Path) -> str:
@@ -84,6 +85,17 @@ def _validate_ollama_host(value: str) -> str:
     return value.rstrip("/")
 
 
+def _switch(environment: Mapping[str, str], name: str, default: bool) -> bool:
+    value = environment.get(name, "").strip().lower()
+    if not value:
+        return default
+    if value in {"on", "true", "1", "yes"}:
+        return True
+    if value in {"off", "false", "0", "no"}:
+        return False
+    raise ConfigurationError(f"{name} must be 'on' or 'off'.")
+
+
 def load_settings(*, base_dir: Path | None = None, environ: Mapping[str, str] | None = None) -> Settings:
     """Load settings, retaining the legacy Daksh profile when no ID is configured."""
     environment = os.environ if environ is None else environ
@@ -124,4 +136,5 @@ def load_settings(*, base_dir: Path | None = None, environ: Mapping[str, str] | 
             environment, "SEALOS_OLLAMA_HEALTH_TIMEOUT_SECONDS", DEFAULT_OLLAMA_HEALTH_TIMEOUT_SECONDS, 60
         ),
         ollama_host=_validate_ollama_host(host) if (host := environment.get("SEALOS_OLLAMA_HOST", "").strip()) else None,
+        web_search_enabled=_switch(environment, "SEALOS_WEB_SEARCH", True),
     )

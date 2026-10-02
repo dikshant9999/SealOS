@@ -13,7 +13,7 @@ from core.config import load_settings
 
 logger = logging.getLogger(__name__)
 HISTORY_SCHEMA_VERSION = 1
-MEMORY_SCHEMA_VERSION = 1
+MEMORY_SCHEMA_VERSION = 2
 RECOVERY_DIR_NAME = "recovery"
 _MISSING = object()
 _recovery_notices: list[str] = []
@@ -79,26 +79,33 @@ def _quarantine(path: Path, problem: str) -> None:
     )
 
 
+def _copy_to_recovery(path: Path, label: str) -> Path | None:
+    """Keep a byte-for-byte copy in recovery/; returns None if an identical copy already exists."""
+    original = path.read_bytes()
+    recovery_dir = path.parent / RECOVERY_DIR_NAME
+    if recovery_dir.is_dir() and any(
+        existing.name.startswith(f"{path.name}.") and existing.stat().st_size == len(original)
+        and existing.read_bytes() == original for existing in recovery_dir.iterdir() if existing.is_file()
+    ):
+        return None
+    target = _recovery_target(path, label)
+    with target.open("xb") as file:
+        file.write(original)
+        file.flush()
+        os.fsync(file.fileno())
+    return target
+
+
 def _preserve_copy(path: Path, problem: str) -> None:
     """Keep a byte-for-byte copy of a file whose invalid parts will be dropped on the next save."""
     try:
-        original = path.read_bytes()
-        recovery_dir = path.parent / RECOVERY_DIR_NAME
-        if recovery_dir.is_dir() and any(
-            existing.name.startswith(f"{path.name}.") and existing.stat().st_size == len(original)
-            and existing.read_bytes() == original for existing in recovery_dir.iterdir() if existing.is_file()
-        ):
-            return
-        target = _recovery_target(path, "partial")
-        with target.open("xb") as file:
-            file.write(original)
-            file.flush()
-            os.fsync(file.fileno())
+        target = _copy_to_recovery(path, "partial")
     except OSError as error:
         raise PersistenceError(
             f"{path.name} contains invalid entries ({problem}) and a safety copy could not be made."
         ) from error
-    _notify(f"{path.name} contained invalid entries ({problem}); they were ignored. A full copy was preserved at {target}.")
+    if target is not None:
+        _notify(f"{path.name} contained invalid entries ({problem}); they were ignored. A full copy was preserved at {target}.")
 
 
 def _load_json(path: Path) -> Any:
@@ -173,35 +180,84 @@ def _valid_memory(memory: Any) -> dict[str, dict[str, Any]]:
     return {category: values for category, values in memory.items() if isinstance(category, str) and isinstance(values, dict)}
 
 
-def load_memory() -> dict[str, dict[str, Any]]:
+def _read_memory_document() -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, list]], int]:
+    """Return (values, provenance, schema_version) from legacy, v1 or v2 memory files."""
     _, memory_path = profile_paths()
     raw = _load_json(memory_path)
     if raw is _MISSING:
-        return {}
-    # Legacy files were plain category dictionaries.
+        return {}, {}, MEMORY_SCHEMA_VERSION
+    # Legacy files were plain category dictionaries; v1 added an envelope; v2 adds provenance.
     if isinstance(raw, dict) and "schema_version" in raw:
-        values = raw.get("memory")
+        version = raw["schema_version"]
+        if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+            _quarantine(memory_path, "unrecognised schema version")
+            return {}, {}, MEMORY_SCHEMA_VERSION
+        if version > MEMORY_SCHEMA_VERSION:
+            raise PersistenceError(
+                f"{memory_path.name} was written by a newer SealOS (format {version}); it was left untouched."
+            )
+        values, provenance = raw.get("memory"), raw.get("provenance", {})
     else:
-        values = raw
+        version, values, provenance = 0, raw, {}
     if not isinstance(values, dict):
         _quarantine(memory_path, "unrecognised memory structure")
-        return {}
+        return {}, {}, MEMORY_SCHEMA_VERSION
     valid = _valid_memory(values)
     if len(valid) != len(values):
         _preserve_copy(memory_path, f"{len(values) - len(valid)} unrecognised memory categories")
-    return valid
+    if not isinstance(provenance, dict) or not all(isinstance(keys, dict) for keys in provenance.values()):
+        _preserve_copy(memory_path, "unrecognised provenance records")
+        provenance = {}
+    return valid, provenance, version
 
 
-def save_memory(memory: dict[str, dict[str, Any]]) -> None:
+def load_memory() -> dict[str, dict[str, Any]]:
+    return _read_memory_document()[0]
+
+
+UNKNOWN_SOURCE = {"source": "unknown", "note": "saved before SealOS recorded where memories came from"}
+
+
+def load_memory_provenance() -> dict[str, dict[str, list[dict[str, Any]]]]:
+    """Where each memory came from; memories saved before provenance tracking are marked unknown."""
+    values, provenance, _ = _read_memory_document()
+    return {
+        category: {key: list(provenance.get(category, {}).get(key) or [dict(UNKNOWN_SOURCE)]) for key in keys}
+        for category, keys in values.items()
+    }
+
+
+def _backup_before_upgrade(path: Path) -> None:
+    """Copy an older-format memory file to recovery/ before it is first rewritten in the current format."""
+    try:
+        target = _copy_to_recovery(path, f"pre-v{MEMORY_SCHEMA_VERSION}")
+    except OSError as error:
+        raise PersistenceError(f"{path.name} could not be backed up before upgrading its format; it was left untouched.") from error
+    if target is not None:
+        _notify(f"{path.name} was upgraded to format {MEMORY_SCHEMA_VERSION}. The previous version was kept at {target}.")
+
+
+def save_memory(memory: dict[str, dict[str, Any]], provenance: dict[str, dict[str, list]] | None = None) -> None:
     _, memory_path = profile_paths()
-    _save_json(memory_path, {"schema_version": MEMORY_SCHEMA_VERSION, "memory": _valid_memory(memory)})
+    if memory_path.exists() and _read_memory_document()[2] < MEMORY_SCHEMA_VERSION:
+        _backup_before_upgrade(memory_path)
+    if provenance is None:
+        provenance = _read_memory_document()[1] if memory_path.exists() else {}
+    values = _valid_memory(memory)
+    records = {
+        category: {key: list(provenance.get(category, {}).get(key) or [dict(UNKNOWN_SOURCE)]) for key in keys}
+        for category, keys in values.items()
+    }
+    _save_json(memory_path, {"schema_version": MEMORY_SCHEMA_VERSION, "memory": values, "provenance": records})
 
 
-def remember(category: str, key: str, value: Any) -> None:
-    memory = load_memory()
+MULTI_VALUE_KEYS = {"hobby", "favorite_game", "favorite_food", "favorite_movie", "favorite_anime", "interest", "skill"}
+
+
+def remember(category: str, key: str, value: Any, *, source_message: str | None = None, saved_at: str | None = None) -> None:
+    memory, provenance, _ = _read_memory_document()
     category_values = memory.setdefault(category, {})
-    multi_value_keys = {"hobby", "favorite_game", "favorite_food", "favorite_movie", "favorite_anime", "interest", "skill"}
-    if key in multi_value_keys:
+    if key in MULTI_VALUE_KEYS:
         existing = category_values.get(key, [])
         existing = existing if isinstance(existing, list) else [existing]
         if value not in existing:
@@ -209,16 +265,27 @@ def remember(category: str, key: str, value: Any) -> None:
         category_values[key] = existing
     else:
         category_values[key] = value
-    save_memory(memory)
+    record = {"value": value, "saved_at": saved_at or datetime.now(timezone.utc).isoformat(timespec="seconds"), "source": "user_request"}
+    if source_message is not None:
+        record["message"] = source_message
+    key_records = provenance.setdefault(category, {}).setdefault(key, [])
+    if key not in MULTI_VALUE_KEYS:
+        key_records.clear()
+    key_records.append(record)
+    save_memory(memory, provenance)
 
 
-def save_extracted_memories(extracted: dict[str, Any]) -> None:
+def save_extracted_memories(extracted: dict[str, Any], *, source_message: str | None = None) -> list[tuple[str, str, Any]]:
+    """Save validated extracted memories with provenance; returns what was saved."""
+    saved = []
     for item in extracted.get("memories", []):
         if not isinstance(item, dict):
             continue
         category, key, value = item.get("category"), item.get("key"), item.get("value")
         if isinstance(category, str) and isinstance(key, str) and key and value is not None:
-            remember(category, key, value)
+            remember(category, key, value, source_message=source_message)
+            saved.append((category, key, value))
+    return saved
 
 
 def recall(category: str, key: str) -> Any | None:

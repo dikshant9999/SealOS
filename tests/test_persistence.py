@@ -129,7 +129,7 @@ def test_valid_versioned_files_load_and_round_trip(isolated_sealos):
     assert manager.load_history() == HISTORY[:4]
     assert manager.load_memory() == {"personal": {"name": "Daksh"}}
     assert json.loads((isolated_sealos / "history.json").read_text(encoding="utf-8"))["schema_version"] == 1
-    assert json.loads((isolated_sealos / "memory.json").read_text(encoding="utf-8"))["schema_version"] == 1
+    assert json.loads((isolated_sealos / "memory.json").read_text(encoding="utf-8"))["schema_version"] == manager.MEMORY_SCHEMA_VERSION
     assert not (isolated_sealos / manager.RECOVERY_DIR_NAME).exists()
 
 

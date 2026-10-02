@@ -37,10 +37,12 @@ def test_default_brain_runs_real_memory_and_history_persistence_in_isolation(iso
 
     monkeypatch.setattr(ollama_client, "chat", fake_ollama_chat)
     brain = Brain()
-    assert brain.chat("I regularly play chess") == "Nice, chess it is."
+    assert brain.chat("remember that I regularly play chess") == "Got it. I'll remember hobby: chess."
+    assert brain.chat("what do I like?") == "Nice, chess it is."
 
     assert manager.load_memory() == {"preferences": {"hobby": ["chess"]}}
-    assert [entry["role"] for entry in manager.load_history()] == ["user", "assistant"]
+    assert manager.load_memory_provenance()["preferences"]["hobby"][0]["message"] == "remember that I regularly play chess"
+    assert [entry["role"] for entry in manager.load_history()] == ["user", "assistant", "user", "assistant"]
     assert (isolated_sealos / "memory.json").is_file() and (isolated_sealos / "history.json").is_file()
     assert {root: conftest.snapshot_tree(root) for root in conftest.REAL_USERS_DIRS} == real_before
 

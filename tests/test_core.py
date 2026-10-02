@@ -79,23 +79,38 @@ def test_timing_configuration_is_opt_in():
 
 
 def test_memory_extractor_handles_failure_invalid_json_and_duplicates():
-    assert extract_memory("hello", generator=lambda _: (_ for _ in ()).throw(ollama_client.LLMError("offline"))) == {"memories": []}
+    with pytest.raises(ollama_client.LLMError):
+        extract_memory("hello", generator=lambda _: (_ for _ in ()).throw(ollama_client.LLMError("offline")))
     assert extract_memory("hello", generator=lambda _: "not json") == {"memories": []}
     payload = json.dumps({"memories": [{"category": "preferences", "key": "hobby", "value": "chess"}, {"category": "preferences", "key": "hobby", "value": "Chess"}]})
     assert extract_memory("I play chess", generator=lambda _: payload)["memories"] == [{"category": "preferences", "key": "hobby", "value": "chess"}]
 
 
-def test_brain_persists_normal_conversation_and_memory():
+def test_brain_persists_normal_conversation_without_extracting_memory():
     history, saved_memories = [], []
-    brain = Brain(generator=lambda _: "Hello!", extractor=lambda _: {"memories": [{"category": "personal", "key": "name", "value": "Daksh"}]}, history_loader=lambda: history, history_saver=lambda value: None, memory_loader=lambda: {"personal": {"name": "Daksh"}}, memory_saver=saved_memories.append)
+    brain = Brain(generator=lambda _: "Hello!", extractor=lambda _: pytest.fail("ordinary chat must not extract memories"), history_loader=lambda: history, history_saver=lambda value: None, memory_loader=lambda: {"personal": {"name": "Daksh"}}, memory_saver=lambda *args, **kwargs: saved_memories.append(args))
     assert brain.chat("Who am I?") == "Hello!"
-    assert saved_memories and len(history) == 2
+    assert saved_memories == [] and len(history) == 2
 
 
-def test_brain_memory_failure_does_not_block_response(caplog):
-    brain = Brain(generator=lambda _: "Still here.", extractor=lambda _: {"memories": []}, history_loader=lambda: [], history_saver=lambda _: None, memory_loader=lambda: {}, memory_saver=lambda _: (_ for _ in ()).throw(OSError("disk unavailable")))
+def test_brain_remembers_only_on_explicit_request():
+    history, saved = [], []
+    def saver(extracted, *, source_message):
+        saved.append((extracted, source_message))
+        return [("personal", "name", "Daksh")]
+    brain = Brain(generator=lambda _: pytest.fail("remember requests do not need a chat reply"), extractor=lambda _: {"memories": [{"category": "personal", "key": "name", "value": "Daksh"}]}, history_loader=lambda: history, history_saver=lambda value: None, memory_loader=lambda: {}, memory_saver=saver)
+    assert brain.chat("remember that my name is Daksh") == "Got it. I'll remember name: Daksh."
+    assert saved == [({"memories": [{"category": "personal", "key": "name", "value": "Daksh"}]}, "remember that my name is Daksh")]
+    assert len(history) == 2
+
+
+def test_brain_memory_save_failure_is_reported_honestly(caplog):
+    def broken_saver(*_args, **_kwargs):
+        raise OSError("disk unavailable")
+    brain = Brain(generator=lambda _: "Still here.", extractor=lambda _: {"memories": [{"category": "facts", "key": "k", "value": "v"}]}, history_loader=lambda: [], history_saver=lambda _: None, memory_loader=lambda: {}, memory_saver=broken_saver)
+    assert brain.chat("remember that k is v") == "I couldn't save that to memory right now, so I won't remember it."
+    assert "Could not save memory" in caplog.text
     assert brain.chat("Hello") == "Still here."
-    assert "Non-critical memory" in caplog.text
 
 
 def test_brain_tools_and_exit_do_not_call_llm():
