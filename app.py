@@ -1,13 +1,16 @@
 """SealOS command-line entry point."""
 
 import logging
+from typing import Callable
 
-from core.brain import Brain
-from core.config import ConfigurationError, load_settings
+from core.brain import Brain, normalise_message
+from core.config import ConfigurationError, Settings, load_settings
+from llm.ollama_client import HealthReport, check_health
 from memory.manager import PersistenceError, initialize_profile
 
 
-def main() -> int:
+def main(*, brain_factory: Callable[[], Brain] = Brain,
+         health_check: Callable[[Settings], HealthReport] = check_health) -> int:
     try:
         settings = load_settings()
         logging.basicConfig(level=logging.INFO if settings.log_timings else logging.WARNING, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -26,7 +29,12 @@ def main() -> int:
 
     for notice in recovery_notices:
         print(f"SealOS recovery notice: {notice}")
-    brain = Brain()
+    # Ollama problems are reported but do not stop startup: deterministic tools work without it.
+    health = health_check(settings)
+    if not health.ok:
+        print(f"SealOS warning: {health.message}")
+        print("Seal can still use its built-in tools (calculator, clock, timers), but can't answer other requests until this is fixed.")
+    brain = brain_factory()
     print("=" * 40)
     print("SealOS v0.3")
     print("=" * 40)
@@ -37,7 +45,10 @@ def main() -> int:
             except EOFError:
                 print("\nSeal: Goodbye.")
                 return 0
-            if message.lower().strip() in {"exit", "quit"}:
+            message = normalise_message(message)
+            if not message:
+                continue
+            if message.lower() in {"exit", "quit"}:
                 print("\nSeal: Goodbye.")
                 return 0
             print(f"\nSeal: {brain.chat(message)}")

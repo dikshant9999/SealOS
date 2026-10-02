@@ -1,12 +1,31 @@
-from ddgs import DDGS
-from urllib.parse import urlparse
+import logging
 import re
+from datetime import datetime
+from typing import Any, Callable, Iterable
+from urllib.parse import urlparse
+
+from ddgs import DDGS
+
+try:
+    from ddgs.exceptions import DDGSException
+except ImportError:  # Layout differs across ddgs versions; fall back to the package-level name if present.
+    import ddgs as _ddgs_package
+
+    DDGSException = getattr(_ddgs_package, "DDGSException", None) or type("DDGSException", (Exception,), {})
+
+
+logger = logging.getLogger(__name__)
+SearchBackend = Callable[..., Iterable[Any]]
+
+
+class WebSearchError(RuntimeError):
+    """The web search backend failed; distinct from a successful search with no results."""
 
 
 def _clean_text(text: str) -> str:
     """Clean whitespace and basic search-result noise."""
 
-    if not text:
+    if not isinstance(text, str) or not text:
         return ""
 
     text = re.sub(r"\s+", " ", text)
@@ -26,10 +45,11 @@ def _normalise_result(result: dict) -> dict:
     """Convert a DDGS result into Seal's standard format."""
 
     url = result.get("url", result.get("href", ""))
+    url = url if isinstance(url, str) else ""
 
     return {
         "title": _clean_text(result.get("title", "")),
-        "url": url.strip() if isinstance(url, str) else "",
+        "url": url.strip(),
         "snippet": _clean_text(
             result.get("body", result.get("snippet", ""))
         ),
@@ -81,9 +101,6 @@ def _deduplicate(results: list[dict]) -> list[dict]:
         cleaned.append(result)
 
     return cleaned
-
-
-from datetime import datetime
 
 
 def _parse_date(date_text: str):
@@ -292,16 +309,27 @@ def _score_result(result: dict, query: str) -> float:
     return score
 
 
+def _is_no_results(error: Exception) -> bool:
+    """ddgs reports an empty result set by raising DDGSException("No results found.")."""
+    return "no results" in str(error).lower()
+
+
+def _ddgs_text(query: str, **kwargs: Any) -> Iterable[Any]:
+    return DDGS().text(query, **kwargs)
+
+
 def web_search(
     query: str,
     max_results: int = 15,
-    timelimit: str | None = None
+    timelimit: str | None = None,
+    *,
+    backend: SearchBackend | None = None,
 ):
     """
     Search the web using DDGS.
 
-    This function focuses on retrieving clean, diverse results.
-    Relevance decisions are handled separately.
+    Returns a list of normalised results; an empty list means the search worked but found
+    nothing usable. Raises WebSearchError when the search itself fails.
     """
 
     query = query.strip()
@@ -309,52 +337,56 @@ def web_search(
     if not query:
         return []
 
+    search_kwargs = {
+        "region": "us-en",
+        "safesearch": "moderate",
+        "max_results": max_results,
+    }
+
+    if timelimit:
+        search_kwargs["timelimit"] = timelimit
+
     try:
+        raw_results = list((backend or _ddgs_text)(query, **search_kwargs))
+    except DDGSException as error:
+        if _is_no_results(error):
+            return []
+        raise WebSearchError(f"Web search backend failed: {type(error).__name__}") from error
+    except Exception as error:  # External-library boundary: unexpected backend failures become WebSearchError.
+        raise WebSearchError(f"Web search backend failed unexpectedly: {type(error).__name__}") from error
 
-        search_kwargs = {
-            "region": "us-en",
-            "safesearch": "moderate",
-            "max_results": max_results,
-        }
+    results = []
+    skipped = 0
 
-        if timelimit:
-            search_kwargs["timelimit"] = timelimit
+    for result in raw_results:
 
-        raw_results = DDGS().text(
-            query,
-            **search_kwargs
-        )
+        if not isinstance(result, dict):
+            skipped += 1
+            continue
 
-        results = []
+        cleaned = _normalise_result(result)
 
-        for result in raw_results:
+        if _is_useful(cleaned):
+            results.append(cleaned)
 
-            cleaned = _normalise_result(result)
+    if skipped:
+        logger.warning("Ignored %d malformed web search results.", skipped)
 
-            if _is_useful(cleaned):
-                results.append(cleaned)
+    results = _deduplicate(results)
 
-        results = _deduplicate(results)
+    for result in results:
+        result["score"] = _score_result(result, query)
+    results.sort(
+        key=lambda result: result.get("score", 0),
+        reverse=True
+    )
 
-        for result in results:
-            result["score"] = _score_result(result, query)
-        results.sort(
-            key=lambda result: result.get("score", 0),
-            reverse=True
-        )
+    final_results = results[:max_results]
 
-        final_results = results[:max_results]
+    for result in final_results:
+        result.pop("score", None)
 
-        for result in final_results:
-            result.pop("score", None)
-
-        return final_results
-
-    except Exception as e:
-
-        print(f"WEB SEARCH ERROR: {e}")
-
-        return []
+    return final_results
 
 if __name__ == "__main__":
 

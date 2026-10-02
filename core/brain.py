@@ -6,7 +6,7 @@ from typing import Callable
 
 from commands.calculator import calculate
 from commands.time_tools import SystemClock, TimerManager, Stopwatch, format_duration, parse_duration_seconds
-from commands.web_search import web_search
+from commands.web_search import WebSearchError, web_search
 from core.config import load_settings
 from core.context_selector import select_context
 from core.memory_extractor import extract_memory
@@ -19,6 +19,15 @@ from memory.manager import load_history, load_memory, save_extracted_memories, s
 
 
 logger = logging.getLogger(__name__)
+HISTORY_NOT_SAVED_NOTE = "Note: I couldn't save this conversation, so I may not remember it later."
+WEB_SEARCH_FAILED_REPLY = "I couldn't retrieve web results for that right now."
+# Invisible characters that terminals and pipes can prepend (e.g. a UTF-8 BOM from PowerShell).
+_INVISIBLE_INPUT_CHARACTERS = dict.fromkeys(map(ord, "\ufeff\u200b\u200c\u200d\u2060"))
+
+
+def normalise_message(text: str) -> str:
+    """Strip whitespace and invisible formatting characters from user input."""
+    return text.translate(_INVISIBLE_INPUT_CHARACTERS).strip()
 
 
 class Brain:
@@ -85,7 +94,7 @@ class Brain:
         return None
 
     def chat(self, message: str) -> str:
-        message = message.strip()
+        message = normalise_message(message)
         if not message:
             return "Please type a message."
         intent = detect_intent(message)
@@ -99,18 +108,29 @@ class Brain:
         if tool_reply is not None:
             return tool_reply
 
-        history = self._timed("history_load", self.history_loader)
+        try:
+            history = self._timed("history_load", self.history_loader)
+            history_available = True
+        except OSError:
+            # Includes PersistenceError: stored history is unreadable, so it must not be overwritten.
+            logger.error("Could not load conversation history; answering without it and not saving this exchange.", exc_info=True)
+            history, history_available = [], False
         try:
             self._timed("memory_extract_save", lambda: self.memory_saver(self.extractor(message)))
         except Exception:
             logger.warning("Non-critical memory extraction or persistence failed.", exc_info=True)
-        relevant_memory = self._timed("memory_load_select", lambda: select_memory(self.memory_loader(), message))
+        try:
+            memory = self._timed("memory_load", self.memory_loader)
+        except OSError:
+            logger.error("Could not load long-term memory; answering without it.", exc_info=True)
+            memory = {}
+        relevant_memory = self._timed("memory_select", lambda: select_memory(memory, message))
         if intent == "web":
             try:
                 results = self._timed("web_search", lambda: self.searcher(message))
-            except Exception:
+            except WebSearchError:
                 logger.warning("Web search failed.", exc_info=True)
-                return "I couldn't retrieve web results for that right now."
+                return WEB_SEARCH_FAILED_REPLY
             if not results:
                 return "I couldn't find reliable web results for that right now."
             web_context = build_web_context(results)
@@ -119,9 +139,17 @@ class Brain:
         prompt = self._timed("prompt_build", lambda: build_prompt(relevant_memory, select_context(history, message), message, web_context))
         try:
             reply = self._timed("llm_generate", lambda: self.generator(prompt))
-        except LLMError:
-            reply = "I can't reach my local language model right now. Please make sure Ollama is running and the configured model is available."
+        except LLMError as error:
+            # The failure reply is not a real assistant turn, so this exchange is not added to history.
+            logger.warning("LLM generation failed (%s): %s; exchange not saved to history.", type(error).__name__, error)
+            return error.user_message
 
+        if not history_available:
+            return f"{reply}\n\n{HISTORY_NOT_SAVED_NOTE}"
         history.extend(({"role": "user", "content": message}, {"role": "assistant", "content": reply}))
-        self._timed("history_save", lambda: self.history_saver(history))
+        try:
+            self._timed("history_save", lambda: self.history_saver(history))
+        except OSError:
+            logger.error("Could not save conversation history; this exchange was not persisted.", exc_info=True)
+            return f"{reply}\n\n{HISTORY_NOT_SAVED_NOTE}"
         return reply

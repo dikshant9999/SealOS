@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from commands.calculator import calculate
+from commands.web_search import WebSearchError
 from core.brain import Brain
 from core.config import ConfigurationError, LEGACY_USER_ID, load_settings
 from core.memory_extractor import extract_memory
@@ -120,7 +121,7 @@ def test_brain_reports_empty_web_search_without_calling_model():
 
 
 def test_brain_reports_web_tool_failure_honestly():
-    brain = Brain(searcher=lambda _: (_ for _ in ()).throw(RuntimeError("network unavailable")))
+    brain = Brain(searcher=lambda _: (_ for _ in ()).throw(WebSearchError("network unavailable")))
     assert brain.chat("latest news") == "I couldn't retrieve web results for that right now."
 
 

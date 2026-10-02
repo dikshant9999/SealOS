@@ -5,11 +5,18 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 DEFAULT_MODEL = "qwen3:8b"
 LEGACY_USER_ID = "daksh"
 DEFAULT_USER_ID = "default"
+# Local generation can be slow (first model load, CPU-only inference), so the default is generous.
+DEFAULT_LLM_TIMEOUT_SECONDS = 120.0
+DEFAULT_OLLAMA_HEALTH_TIMEOUT_SECONDS = 5.0
+# commands.time_tools falls back to a fixed IST offset for this zone when tzdata is unavailable.
+FIXED_OFFSET_TIMEZONES = frozenset({"Asia/Kolkata"})
 
 
 class ConfigurationError(ValueError):
@@ -27,6 +34,9 @@ class Settings:
     temperature: float
     log_timings: bool
     history_limit: int
+    llm_timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS
+    ollama_health_timeout_seconds: float = DEFAULT_OLLAMA_HEALTH_TIMEOUT_SECONDS
+    ollama_host: str | None = None
 
 
 def _validate_user_id(user_id: str, users_dir: Path) -> str:
@@ -38,6 +48,40 @@ def _validate_user_id(user_id: str, users_dir: Path) -> str:
     except ValueError as error:
         raise ConfigurationError("SEALOS_USER_ID resolves outside the users directory.") from error
     return user_id
+
+
+def _validate_timezone(name: str) -> str:
+    try:
+        ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError) as error:
+        if name in FIXED_OFFSET_TIMEZONES:
+            return name
+        raise ConfigurationError(
+            f"SEALOS_TIMEZONE '{name}' is not a known IANA timezone (for example 'Asia/Kolkata'). "
+            "On Windows, the 'tzdata' package may be needed for timezone names."
+        ) from error
+    return name
+
+
+def _seconds(environment: Mapping[str, str], name: str, default: float, maximum: float) -> float:
+    try:
+        value = float(environment.get(name, str(default)))
+    except ValueError as error:
+        raise ConfigurationError(f"{name} must be a number of seconds.") from error
+    if not 0 < value <= maximum:
+        raise ConfigurationError(f"{name} must be greater than 0 and at most {maximum:g} seconds.")
+    return value
+
+
+def _validate_ollama_host(value: str) -> str:
+    try:
+        parts = urlsplit(value)
+        port = parts.port
+    except ValueError as error:
+        raise ConfigurationError("SEALOS_OLLAMA_HOST must be a URL like http://127.0.0.1:11434.") from error
+    if parts.scheme not in {"http", "https"} or not parts.hostname or parts.query or parts.fragment or port == 0:
+        raise ConfigurationError("SEALOS_OLLAMA_HOST must be a URL like http://127.0.0.1:11434.")
+    return value.rstrip("/")
 
 
 def load_settings(*, base_dir: Path | None = None, environ: Mapping[str, str] | None = None) -> Settings:
@@ -57,6 +101,8 @@ def load_settings(*, base_dir: Path | None = None, environ: Mapping[str, str] | 
     if not 0 <= temperature <= 2:
         raise ConfigurationError("SEALOS_TEMPERATURE must be between 0 and 2.")
     timezone = environment.get("SEALOS_TIMEZONE", "").strip() or None
+    if timezone is not None:
+        _validate_timezone(timezone)
     try:
         history_limit = int(environment.get("SEALOS_HISTORY_LIMIT", "200"))
     except ValueError as error:
@@ -73,4 +119,9 @@ def load_settings(*, base_dir: Path | None = None, environ: Mapping[str, str] | 
         temperature=temperature,
         log_timings=environment.get("SEALOS_LOG_TIMINGS", "").lower() in {"1", "true", "yes"},
         history_limit=history_limit,
+        llm_timeout_seconds=_seconds(environment, "SEALOS_LLM_TIMEOUT_SECONDS", DEFAULT_LLM_TIMEOUT_SECONDS, 3600),
+        ollama_health_timeout_seconds=_seconds(
+            environment, "SEALOS_OLLAMA_HEALTH_TIMEOUT_SECONDS", DEFAULT_OLLAMA_HEALTH_TIMEOUT_SECONDS, 60
+        ),
+        ollama_host=_validate_ollama_host(host) if (host := environment.get("SEALOS_OLLAMA_HOST", "").strip()) else None,
     )
