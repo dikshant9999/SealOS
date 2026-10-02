@@ -1,25 +1,11 @@
-def select_context(history, message, max_messages=6):
-    """
-    Select useful recent conversation context.
+"""Choose which recent conversation turns are sent to the model."""
 
-    Keeps the latest few messages and includes older messages
-    only when they contain words relevant to the current message.
-    """
 
+def select_context(history: list[dict], message: str, max_messages: int = 6) -> list[dict]:
+    """Return the most recent messages (at most ``max_messages``).
+
+    ``message`` is accepted for future relevance-based selection; it is not used yet.
+    """
     if not history:
         return []
-
-    message_words = set(message.lower().split())
-
-    # Always keep the most recent messages
-    recent = history[-max_messages:]
-
-    selected = []
-
-    for item in recent:
-        content = item.get("content", "").lower()
-
-        # Include recent conversation
-        selected.append(item)
-
-    return selected
+    return list(history[-max_messages:])

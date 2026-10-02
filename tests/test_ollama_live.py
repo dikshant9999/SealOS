@@ -20,8 +20,18 @@ _LLM_SETTINGS = ("SEALOS_MODEL", "SEALOS_OLLAMA_HOST", "SEALOS_LLM_TIMEOUT_SECON
 
 
 def real_llm_environment() -> dict[str, str]:
-    """The user's own model/endpoint settings, captured before tests cleared SEALOS_* variables."""
-    return {name: value for name, value in conftest.ORIGINAL_SEALOS_ENV.items() if name in _LLM_SETTINGS}
+    """The user's own model/endpoint settings (environment + sealos.toml), captured before tests changed them."""
+    settings = conftest.REAL_SETTINGS
+    if settings is None:
+        return {name: value for name, value in conftest.ORIGINAL_SEALOS_ENV.items() if name in _LLM_SETTINGS}
+    environment = {
+        "SEALOS_MODEL": settings.model,
+        "SEALOS_LLM_TIMEOUT_SECONDS": str(settings.llm_timeout_seconds),
+        "SEALOS_OLLAMA_HEALTH_TIMEOUT_SECONDS": str(settings.ollama_health_timeout_seconds),
+    }
+    if settings.ollama_host:
+        environment["SEALOS_OLLAMA_HOST"] = settings.ollama_host
+    return environment
 
 
 @pytest.fixture

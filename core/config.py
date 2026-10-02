@@ -17,6 +17,22 @@ DEFAULT_LLM_TIMEOUT_SECONDS = 120.0
 DEFAULT_OLLAMA_HEALTH_TIMEOUT_SECONDS = 5.0
 # commands.time_tools falls back to a fixed IST offset for this zone when tzdata is unavailable.
 FIXED_OFFSET_TIMEZONES = frozenset({"Asia/Kolkata"})
+CONFIG_FILE_NAME = "sealos.toml"
+# Settings-file keys and the environment variables they correspond to. Environment variables win.
+CONFIG_FILE_KEYS = {
+    "model": "SEALOS_MODEL",
+    "ollama_host": "SEALOS_OLLAMA_HOST",
+    "llm_timeout_seconds": "SEALOS_LLM_TIMEOUT_SECONDS",
+    "ollama_health_timeout_seconds": "SEALOS_OLLAMA_HEALTH_TIMEOUT_SECONDS",
+    "ollama_keep_alive": "SEALOS_OLLAMA_KEEP_ALIVE",
+    "temperature": "SEALOS_TEMPERATURE",
+    "web_search": "SEALOS_WEB_SEARCH",
+    "timezone": "SEALOS_TIMEZONE",
+    "user_id": "SEALOS_USER_ID",
+    "data_dir": "SEALOS_DATA_DIR",
+    "history_limit": "SEALOS_HISTORY_LIMIT",
+    "log_timings": "SEALOS_LOG_TIMINGS",
+}
 
 
 class ConfigurationError(ValueError):
@@ -96,10 +112,49 @@ def _switch(environment: Mapping[str, str], name: str, default: bool) -> bool:
     raise ConfigurationError(f"{name} must be 'on' or 'off'.")
 
 
+def read_config_file(path: Path) -> dict[str, str]:
+    """Read a sealos.toml file and return its values as SEALOS_* environment-style strings."""
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # Python 3.10
+        import tomli as tomllib
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except OSError as error:
+        raise ConfigurationError(f"Could not read the settings file {path}: {error.strerror or error}.") from error
+    except tomllib.TOMLDecodeError as error:
+        raise ConfigurationError(f"The settings file {path.name} is not valid TOML: {error}.") from error
+    unknown = sorted(set(data) - set(CONFIG_FILE_KEYS))
+    if unknown:
+        raise ConfigurationError(f"Unknown setting(s) in {path.name}: {', '.join(unknown)}. Allowed: {', '.join(CONFIG_FILE_KEYS)}.")
+    values = {}
+    for key, value in data.items():
+        if isinstance(value, bool):
+            text = ("on" if value else "off") if key == "web_search" else ("true" if value else "false")
+        elif isinstance(value, (int, float, str)):
+            text = str(value)
+        else:
+            raise ConfigurationError(f"Setting '{key}' in {path.name} must be text, a number or true/false.")
+        if key == "data_dir" and text.strip():
+            text = str((path.parent / text).resolve())
+        values[CONFIG_FILE_KEYS[key]] = text
+    return values
+
+
 def load_settings(*, base_dir: Path | None = None, environ: Mapping[str, str] | None = None) -> Settings:
-    """Load settings, retaining the legacy Daksh profile when no ID is configured."""
-    environment = os.environ if environ is None else environ
+    """Load settings from environment variables and, for the real process environment, sealos.toml.
+
+    Precedence: environment variables, then the settings file (SEALOS_CONFIG_FILE or <project>/sealos.toml),
+    then defaults. An explicit ``environ`` mapping is used as-is. Without a user ID, the legacy Daksh
+    profile is kept when it exists.
+    """
     project_dir = (base_dir or Path(__file__).resolve().parent.parent).resolve()
+    if environ is None:
+        config_path = Path(os.environ.get("SEALOS_CONFIG_FILE") or project_dir / CONFIG_FILE_NAME)
+        file_values = read_config_file(config_path) if config_path.is_file() else {}
+        environment: Mapping[str, str] = {**file_values, **os.environ}
+    else:
+        environment = environ
     data_dir = Path(environment.get("SEALOS_DATA_DIR", project_dir / "data")).resolve()
     users_dir = (data_dir / "users").resolve()
     configured_id = environment.get("SEALOS_USER_ID")

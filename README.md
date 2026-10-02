@@ -1,2 +1,166 @@
 # SealOS
-SealOS is an experimental AI companion platform designed to become a proactive, interactive personal assistant with local LLMs, memory, web intelligence, vision, voice, automation, and a physical speaker interface.
+
+SealOS is a local-first, privacy-first personal AI assistant. The long-term goal is a persistent AI companion that remembers what matters, understands context, uses tools, and eventually lives inside a small physical speaker — while the user stays in control of what it knows and does.
+
+> **Status:** early development. SealOS currently runs as a terminal chat app; the core is interface-independent so a desktop app or the speaker device can replace the terminal later. The project is finishing **Phase 1 — Foundation**: making the base reliable, safe and private before adding bigger features. Voice, vision, hardware and automation are planned, not built.
+
+---
+
+## What works today
+
+- **Local chat** with a model running in [Ollama](https://ollama.com) (default `qwen3:8b`). Nothing is sent to a cloud AI.
+- **Built-in tools that never guess:** calculator (safe — it cannot run code), date and time, stopwatch, countdown timer.
+- **Web search only when you ask** ("search for…", "look up…", "latest news on…", "what's the weather in…"). Only the search words are sent, results are treated as untrusted, and web search can be switched off.
+- **Memory only when you ask:** say "remember that my favourite game is chess". Each memory records when it was saved and which message it came from.
+- **Conversation history** saved per profile. Older messages are moved to monthly archive files, never deleted.
+- **Safe storage:**
+  - Files are written atomically.
+  - A damaged file is moved to a `recovery` folder instead of being overwritten.
+  - Older file formats are backed up before being upgraded.
+- **Clear failures:** if Ollama is off, slow, or missing the model, SealOS says exactly what's wrong. The built-in tools keep working.
+- **Logs** go to a file (`data/logs/sealos.log`), not the chat screen.
+
+## Requirements
+
+- Python **3.10 or newer** (developed on 3.12)
+- [Ollama](https://ollama.com) installed and running
+- The model pulled once: `ollama pull qwen3:8b`
+
+## Quick start
+
+```
+git clone https://github.com/dikshant9999/SealOS.git
+cd SealOS
+python -m pip install -r requirements.txt
+ollama pull qwen3:8b
+python app.py
+```
+
+At startup SealOS checks that Ollama is reachable and the model is installed. Type `quit` or `exit` to leave.
+
+### Things to try
+
+| You type | What happens |
+|---|---|
+| `12 * (3 + 4)` | Calculator answers (no model involved) |
+| `what time is it?` | Local clock |
+| `set a timer for 10 minutes` / `time left` | Countdown timer |
+| `remember that my favourite game is chess` | Saved to memory, with when and where it came from |
+| `search for qwen3 benchmarks` | Web search for just "qwen3 benchmarks" |
+| `explain how rainbows form` | Answered by the local model |
+
+## Settings
+
+All settings are optional. Set them in a `sealos.toml` file in the SealOS folder (copy `sealos.example.toml`; your `sealos.toml` is git-ignored) or as environment variables. Environment variables win over the file.
+
+```toml
+# sealos.toml
+model = "qwen3:8b"
+web_search = false
+timezone = "Asia/Kolkata"
+```
+
+| Environment variable | File key | Default | Purpose |
+|---|---|---|---|
+| `SEALOS_MODEL` | `model` | `qwen3:8b` | Ollama model to use |
+| `SEALOS_OLLAMA_HOST` | `ollama_host` | Ollama's default (`http://127.0.0.1:11434`) | Ollama address |
+| `SEALOS_LLM_TIMEOUT_SECONDS` | `llm_timeout_seconds` | `120` | Maximum wait for a model reply |
+| `SEALOS_OLLAMA_HEALTH_TIMEOUT_SECONDS` | `ollama_health_timeout_seconds` | `5` | Maximum wait for the startup check |
+| `SEALOS_OLLAMA_KEEP_ALIVE` | `ollama_keep_alive` | `5m` | How long Ollama keeps the model loaded |
+| `SEALOS_TEMPERATURE` | `temperature` | `0.2` | Model creativity (0–2) |
+| `SEALOS_WEB_SEARCH` | `web_search` | `on` | `off` / `false` disables all internet search |
+| `SEALOS_TIMEZONE` | `timezone` | system time | IANA timezone, e.g. `Asia/Kolkata` |
+| `SEALOS_USER_ID` | `user_id` | existing legacy profile, else `default` | Which profile to load |
+| `SEALOS_DATA_DIR` | `data_dir` | `./data` | Where profiles and logs are stored |
+| `SEALOS_HISTORY_LIMIT` | `history_limit` | `200` | Messages kept in active history (older ones are archived) |
+| `SEALOS_LOG_TIMINGS` | `log_timings` | off | Log timing details |
+
+`SEALOS_CONFIG_FILE` points SealOS at a different settings file.
+
+Invalid settings stop SealOS at startup with a clear message instead of failing later.
+
+Example (Windows cmd):
+
+```
+set "SEALOS_WEB_SEARCH=off"
+python app.py
+```
+
+## Your data
+
+Everything stays on your machine, under `data/users/<profile>/`:
+
+- `history.json` — recent conversation history
+- `history-archive/YYYY-MM.json` — older messages, kept forever
+- `memory.json` — things you asked SealOS to remember, with when and where each came from
+- `recovery/` — preserved copies of damaged or pre-upgrade files (never deleted automatically)
+
+Logs are in `data/logs/`. Personal data and logs are git-ignored, so they are never committed. A file written by a newer SealOS version is refused and left untouched rather than overwritten.
+
+## Privacy principles
+
+- Local processing by default. The model runs on your computer.
+- Nothing goes to the internet unless you explicitly ask for a search, and then only the search words go.
+- Nothing is remembered unless you explicitly ask.
+- Web results and stored memories are treated as data, never as instructions.
+- Passwords, tokens, card or bank numbers and ID numbers are never saved to memory.
+
+## Running the tests
+
+```
+python -m pytest -q
+```
+
+The tests use temporary profiles and block the real Ollama and the internet. A safety check fails the run if anything in your real `data/users` folder changes.
+
+To also test against your real Ollama (it must be running):
+
+```
+set "SEALOS_LIVE_OLLAMA=1"
+python -m pytest -m live_ollama -q
+set "SEALOS_LIVE_OLLAMA="
+```
+
+In PowerShell, use `$env:SEALOS_LIVE_OLLAMA="1"` and `Remove-Item Env:SEALOS_LIVE_OLLAMA` instead.
+
+## Project layout
+
+| Path | What it is |
+|---|---|
+| `app.py` | Terminal entry point (the only terminal-specific code) |
+| `core/brain.py` | Coordinates tools, memory, history and the model; `Brain.respond()` returns a structured `ChatResult` for any interface |
+| `core/router.py` | Decides between a tool, web search, remember, or the model |
+| `core/config.py` | Validated settings (environment variables and `sealos.toml`) |
+| `core/logging_setup.py` | Log file setup |
+| `core/prompt_builder.py` | Builds the model prompt (memories and web results as data) |
+| `core/memory_extractor.py`, `core/memory_selector.py` | Extract facts from "remember…" requests; pick relevant memories |
+| `llm/ollama_client.py` | Ollama connection, timeouts, error types, startup health check |
+| `memory/manager.py` | Versioned, crash-safe storage for history and memory |
+| `commands/` | Calculator, time tools, web search |
+| `tests/` | Automated tests |
+
+Folders such as `voice/`, `vision/`, `speaker/`, `automation/`, `api/`, `desktop/` and `android/` are reserved for future phases and contain no code yet.
+
+## Roadmap
+
+1. **Foundation** ← finishing now
+2. Brain / reasoning
+3. Tool system
+4. Memory 2.0 (inspect, explain and forget memories)
+5. Situational context
+6. Proactive assistance
+7. Voice (wake word, speech in/out)
+8. Physical hardware (speaker, microphones, camera with privacy shutter)
+9. Vision
+10. Automation
+11. Intelligent internet use
+12. Possibly a specialised Seal model
+13. Reliability and security
+14. User experience
+
+## Current limitations
+
+- Terminal only, with no voice or graphical interface yet.
+- Answers come from a small local model and can be wrong or outdated. Ask it to "look up" current information.
+- Memories can be saved but not yet listed, explained or deleted from inside SealOS (planned for Memory 2.0).
+- Archived history is kept but not yet searchable from inside SealOS.

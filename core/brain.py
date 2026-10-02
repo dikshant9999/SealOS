@@ -1,6 +1,7 @@
 """Conversation orchestration with deterministic tools ahead of LLM generation."""
 
 import logging
+from dataclasses import dataclass
 from time import perf_counter
 from typing import Callable
 
@@ -30,6 +31,23 @@ _INVISIBLE_INPUT_CHARACTERS = dict.fromkeys(map(ord, "\ufeff\u200b\u200c\u200d\u
 def normalise_message(text: str) -> str:
     """Strip whitespace and invisible formatting characters from user input."""
     return text.translate(_INVISIBLE_INPUT_CHARACTERS).strip()
+
+
+@dataclass(frozen=True)
+class ChatResult:
+    """Structured outcome of one turn, so any interface (terminal, app, speaker) can present it its own way."""
+
+    text: str
+    intent: str = "none"
+    saved_to_history: bool = False
+    history_save_failed: bool = False
+    used_web: bool = False
+    remembered: tuple[tuple[str, str, object], ...] = ()
+    error: str | None = None  # e.g. "LLMTimeoutError", "WebSearchError", "MemorySaveError", "ToolError"
+
+    def display_text(self) -> str:
+        """Text for plain-text interfaces: adds a truthful note when the exchange could not be saved."""
+        return f"{self.text}\n\n{HISTORY_NOT_SAVED_NOTE}" if self.history_save_failed else self.text
 
 
 class Brain:
@@ -96,49 +114,55 @@ class Brain:
             return "Timer cancelled." if self.timers.cancel() else "There isn't an active timer to cancel."
         return None
 
-    def _remember(self, message: str, history: list[dict], history_available: bool) -> str:
+    def _remember(self, message: str, history: list[dict], history_available: bool) -> ChatResult:
         """Save facts only on an explicit request, recording the request as their source."""
         try:
             extracted = self._timed("memory_extract", lambda: self.extractor(message))
             saved = self._timed("memory_save", lambda: self.memory_saver(extracted, source_message=message))
         except LLMError as error:
             logger.warning("Memory extraction failed (%s): %s; nothing saved.", type(error).__name__, error)
-            return error.user_message
+            return ChatResult(error.user_message, "remember", error=type(error).__name__)
         except OSError:
             logger.error("Could not save memory; nothing was remembered.", exc_info=True)
-            return "I couldn't save that to memory right now, so I won't remember it."
+            return ChatResult("I couldn't save that to memory right now, so I won't remember it.", "remember", error="MemorySaveError")
         if not saved:
-            return NOTHING_TO_REMEMBER_REPLY
+            return ChatResult(NOTHING_TO_REMEMBER_REPLY, "remember")
         facts = "; ".join(f"{key.replace('_', ' ')}: {value}" for _category, key, value in saved)
-        return self._record_exchange(message, f"Got it. I'll remember {facts}.", history, history_available)
+        return self._record_exchange(message, f"Got it. I'll remember {facts}.", history, history_available,
+                                     intent="remember", remembered=tuple(saved))
 
-    def _record_exchange(self, message: str, reply: str, history: list[dict], history_available: bool) -> str:
+    def _record_exchange(self, message: str, reply: str, history: list[dict], history_available: bool, **details) -> ChatResult:
         if not history_available:
-            return f"{reply}\n\n{HISTORY_NOT_SAVED_NOTE}"
+            return ChatResult(reply, history_save_failed=True, **details)
         history.extend(({"role": "user", "content": message}, {"role": "assistant", "content": reply}))
         try:
             self._timed("history_save", lambda: self.history_saver(history))
         except OSError:
             logger.error("Could not save conversation history; this exchange was not persisted.", exc_info=True)
-            return f"{reply}\n\n{HISTORY_NOT_SAVED_NOTE}"
-        return reply
+            return ChatResult(reply, history_save_failed=True, **details)
+        return ChatResult(reply, saved_to_history=True, **details)
 
     def chat(self, message: str) -> str:
+        """Plain-text reply for simple interfaces such as the terminal."""
+        return self.respond(message).display_text()
+
+    def respond(self, message: str) -> ChatResult:
+        """Handle one user message and describe what happened."""
         message = normalise_message(message)
         if not message:
-            return "Please type a message."
+            return ChatResult("Please type a message.")
         intent = detect_intent(message)
         if intent == "exit":
-            return "Goodbye."
+            return ChatResult("Goodbye.", intent)
         try:
             tool_reply = self._timed("tool", lambda: self._run_tool(intent, message))
         except Exception:
             logger.warning("Deterministic tool failed.", exc_info=True)
-            return "I couldn't complete that tool action."
+            return ChatResult("I couldn't complete that tool action.", intent, error="ToolError")
         if tool_reply is not None:
-            return tool_reply
+            return ChatResult(tool_reply, intent)
         if intent == "web" and not self.web_search_enabled:
-            return WEB_SEARCH_DISABLED_REPLY
+            return ChatResult(WEB_SEARCH_DISABLED_REPLY, intent)
 
         try:
             history = self._timed("history_load", self.history_loader)
@@ -160,9 +184,9 @@ class Brain:
                 results = self._timed("web_search", lambda: self.searcher(extract_search_query(message)))
             except WebSearchError:
                 logger.warning("Web search failed.", exc_info=True)
-                return WEB_SEARCH_FAILED_REPLY
+                return ChatResult(WEB_SEARCH_FAILED_REPLY, intent, error="WebSearchError")
             if not results:
-                return "I couldn't find reliable web results for that right now."
+                return ChatResult("I couldn't find reliable web results for that right now.", intent, used_web=True)
             web_context = build_web_context(results)
         else:
             web_context = None
@@ -172,5 +196,5 @@ class Brain:
         except LLMError as error:
             # The failure reply is not a real assistant turn, so this exchange is not added to history.
             logger.warning("LLM generation failed (%s): %s; exchange not saved to history.", type(error).__name__, error)
-            return error.user_message
-        return self._record_exchange(message, reply, history, history_available)
+            return ChatResult(error.user_message, intent, used_web=web_context is not None, error=type(error).__name__)
+        return self._record_exchange(message, reply, history, history_available, intent=intent, used_web=web_context is not None)

@@ -21,3 +21,6 @@ data/users/
 
 .DS_Store
 Thumbs.db
+
+# Personal SealOS settings (see sealos.example.toml)
+sealos.toml

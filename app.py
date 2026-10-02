@@ -1,10 +1,16 @@
 """SealOS command-line entry point."""
 
+import sys
+
+if sys.version_info < (3, 10):
+    raise SystemExit("SealOS needs Python 3.10 or newer.")
+
 import logging
 from typing import Callable
 
 from core.brain import Brain, normalise_message
 from core.config import ConfigurationError, Settings, load_settings
+from core.logging_setup import configure_logging
 from llm.ollama_client import HealthReport, check_health
 from memory.manager import PersistenceError, initialize_profile
 
@@ -13,7 +19,7 @@ def main(*, brain_factory: Callable[[], Brain] = Brain,
          health_check: Callable[[Settings], HealthReport] = check_health) -> int:
     try:
         settings = load_settings()
-        logging.basicConfig(level=logging.INFO if settings.log_timings else logging.WARNING, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+        configure_logging(settings)
         recovery_notices = initialize_profile()
     except ConfigurationError as error:
         print(f"SealOS configuration error: {error}")

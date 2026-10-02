@@ -9,6 +9,7 @@ server. They are skipped unless SEALOS_LIVE_OLLAMA=1 is set.
 """
 
 import hashlib
+import logging
 import os
 from pathlib import Path
 
@@ -24,13 +25,22 @@ PROJECT_DATA_USERS_DIR = Path(__file__).resolve().parent / "data" / "users"
 ORIGINAL_SEALOS_ENV = {name: value for name, value in os.environ.items() if name.startswith("SEALOS_")}
 
 
+def real_settings():
+    """The user's real settings (environment + sealos.toml), read before any test changes them."""
+    try:
+        return load_settings()
+    except ConfigurationError:
+        return None
+
+
+REAL_SETTINGS = real_settings()
+
+
 def real_users_dirs() -> set[Path]:
     """Directories that may hold real profiles: the project default and any configured data dir."""
     directories = {PROJECT_DATA_USERS_DIR.resolve()}
-    try:
-        directories.add((load_settings(environ=dict(os.environ)).data_dir / "users").resolve())
-    except ConfigurationError:
-        pass
+    if REAL_SETTINGS is not None:
+        directories.add((REAL_SETTINGS.data_dir / "users").resolve())
     return directories
 
 
@@ -96,6 +106,7 @@ def isolated_sealos(request, tmp_path, monkeypatch):
     data_dir = tmp_path / "sealos-data"
     monkeypatch.setenv("SEALOS_DATA_DIR", str(data_dir))
     monkeypatch.setenv("SEALOS_USER_ID", "test-user")
+    monkeypatch.setenv("SEALOS_CONFIG_FILE", str(tmp_path / "no-sealos.toml"))  # ignore the real settings file
     if request.node.get_closest_marker("live_ollama") is None:
         monkeypatch.setattr(ollama_client, "chat", _blocked_ollama_chat)
         monkeypatch.setattr(ollama_client, "create_client", _blocked_ollama_client)
@@ -105,4 +116,9 @@ def isolated_sealos(request, tmp_path, monkeypatch):
     user_dir = load_settings().user_dir
     assert user_dir.is_relative_to(tmp_path.resolve())
     assert not any(user_dir.is_relative_to(root) for root in REAL_USERS_DIRS)
-    return user_dir
+    yield user_dir
+    # Close log handlers that app.main() attached for this test's temporary data folder.
+    root_logger = logging.getLogger()
+    for handler in [h for h in root_logger.handlers if getattr(h, "_sealos_handler", False)]:
+        root_logger.removeHandler(handler)
+        handler.close()

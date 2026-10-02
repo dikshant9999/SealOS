@@ -1,0 +1,36 @@
+# SealOS settings file (optional).
+# Copy this file to "sealos.toml" in the SealOS folder and uncomment what you want to change.
+# Environment variables (SEALOS_*) override these values. Another file can be used with SEALOS_CONFIG_FILE.
+# Invalid values stop SealOS at startup with a clear message.
+
+# Ollama model to use (must be installed: ollama pull <model>).
+# model = "qwen3:8b"
+
+# Ollama address. Leave unset to use Ollama's default (http://127.0.0.1:11434).
+# ollama_host = "http://127.0.0.1:11434"
+
+# Maximum seconds to wait for a model reply, and for the startup check.
+# llm_timeout_seconds = 120
+# ollama_health_timeout_seconds = 5
+
+# How long Ollama keeps the model loaded after a reply.
+# ollama_keep_alive = "5m"
+
+# Model creativity, 0 to 2.
+# temperature = 0.2
+
+# Internet search for explicit requests ("search for ...", "look up ..."). true = on, false = off.
+# web_search = true
+
+# IANA timezone for the clock. Leave unset to use the computer's time zone.
+# timezone = "Asia/Kolkata"
+
+# Profile to load, and where profiles are stored (relative paths are relative to this file).
+# user_id = "daksh"
+# data_dir = "data"
+
+# Messages kept in active history; older ones move to history-archive/.
+# history_limit = 200
+
+# Log timing details to the log file.
+# log_timings = false
