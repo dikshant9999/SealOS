@@ -90,6 +90,7 @@ class Brain:
         self.toolbox = ToolBox(self.clock, self.stopwatch, self.timers)
         self.tools_mode = settings.tools_mode
         self.planning_mode = settings.planning_mode
+        self.reply_language = settings.reply_language
         self.log_timings = settings.log_timings
         self.web_search_enabled = settings.web_search_enabled
 
@@ -302,7 +303,8 @@ class Brain:
             web_context = build_web_context(results)
         else:
             web_context = None
-        prompt = self._timed("prompt_build", lambda: build_prompt(relevant_memory, select_context(history, message), message, web_context))
+        prompt = self._timed("prompt_build", lambda: build_prompt(relevant_memory, select_context(history, message), message, web_context,
+                                                                     self.reply_language))
         think = needs_deep_thinking(message)
         delivered, tools_used, revised = [], [], []
         stream_to = None if on_text is None else (lambda piece: (delivered.append(piece), on_text(piece)))

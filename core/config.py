@@ -2,6 +2,7 @@
 
 import os
 import re
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
@@ -35,6 +36,7 @@ CONFIG_FILE_KEYS = {
     "think": "SEALOS_THINK",
     "tools": "SEALOS_TOOLS",
     "planning": "SEALOS_PLANNING",
+    "language": "SEALOS_LANGUAGE",
 }
 
 
@@ -60,6 +62,7 @@ class Settings:
     think_mode: str = "auto"
     tools_mode: str = "auto"
     planning_mode: str = "auto"
+    reply_language: str | None = None  # None: reply in the user's language
 
 
 def _validate_user_id(user_id: str, users_dir: Path) -> str:
@@ -158,6 +161,16 @@ def _auto_on_off(environment: Mapping[str, str], name: str) -> str:
     raise ConfigurationError(f"{name} must be 'auto', 'on' or 'off'.")
 
 
+def _reply_language(environment: Mapping[str, str]) -> str | None:
+    value = " ".join(environment.get("SEALOS_LANGUAGE", "").split())
+    if value.lower() in {"", "auto"}:
+        return None
+    # The name is placed in the model's instructions, so only a plain language name is accepted.
+    if len(value) > 30 or not all(char == " " or unicodedata.category(char)[0] in "LM" for char in value):
+        raise ConfigurationError("SEALOS_LANGUAGE must be 'auto' or a language name such as 'Hindi' or 'English'.")
+    return value
+
+
 def _think_mode(environment: Mapping[str, str]) -> str:
     return _auto_on_off(environment, "SEALOS_THINK")
 
@@ -222,4 +235,6 @@ def load_settings(*, base_dir: Path | None = None, environ: Mapping[str, str] | 
         # Plan, answer and self-check hard questions before replying. Smarter but several times slower.
         # "auto" does it only for questions that look multi-step; "on"/"off" force it.
         planning_mode=_auto_on_off(environment, "SEALOS_PLANNING"),
+        # Reply language: "auto" follows the user's language; a name such as "Hindi" fixes it.
+        reply_language=_reply_language(environment),
     )

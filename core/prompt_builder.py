@@ -1,6 +1,7 @@
 """Build role-separated prompts while keeping external data untrusted."""
 
 import json
+import re
 
 SYSTEM_PROMPT = """You are Seal, the local AI assistant inside SealOS.
 
@@ -40,8 +41,62 @@ Factual discipline and spoken-output contract:
 - Do not read URLs aloud unless the user explicitly asks for a website or address."""
 
 
-def build_system_prompt(memory: dict) -> dict:
-    text = SYSTEM_PROMPT
+LANGUAGE_AUTO = """
+
+Language:
+- Reply in the same language and script as the user's latest message. If they write Hindi or another language in
+  Latin letters mixed with English (for example Hinglish), reply in that same mixed style.
+- If the latest message is too short to tell (for example "ok" or a number), keep the language of the conversation.
+- Keep names, numbers and units exactly as given; do not translate the names of people, places or products."""
+
+LANGUAGE_FIXED = """
+
+Language:
+- Always reply in {language}, whatever language the user writes in.
+- Keep names, numbers and units exactly as given; do not translate the names of people, places or products."""
+
+
+STYLE_HINGLISH = """
+
+Reply style for this message:
+- The user wrote in Hinglish: Hindi written in English (Latin) letters, mixed with English words.
+- Reply the same way: casual Hinglish written only in Latin letters. Never use Devanagari (Hindi script) letters.
+- Example of the style: "Haan, bilkul. Kal thoda thanda rahega, toh jacket saath le jaana."
+"""
+
+STYLE_DEVANAGARI = """
+
+Reply style for this message:
+- The user wrote in Hindi using Devanagari script. Reply in Devanagari script, in simple everyday spoken Hindi,
+  not formal or literary Hindi. Common English words that people use in Hindi (phone, timer, bill) can stay as they are.
+"""
+
+# Common Hindi words as people type them in Latin letters. Words that are also common in English ("do", "the") are left out.
+_HINGLISH_WORDS = frozenset("""
+hai hain mujhe mujhko mera meri mere tera teri tere kya kyu kyun kyon kaise kaisa kaisi ko mein aur nahi nahin
+karo karna kariye sunao batao bolo dikhao samjhao tum tumhe tumko aap aapko yeh woh ka ki ke se bhi hoon hun tha thi
+raha rahi rahe chahiye kitna kitne kitni kab kahan kaun abhi accha acha achha theek thik yaar bhai ek chhota chota
+sa si logon baanto jodo dena hoga hogi wala wali kuch bahut bohot zyada kam aaj kal par lekin toh phir
+""".split())
+_WORD = re.compile(r"[^\W\d_]+")
+
+
+def detect_reply_style(message: str) -> str | None:
+    """"devanagari" for Hindi script, "hinglish" for Hindi typed in Latin letters, otherwise None."""
+    letters = [char for char in message if char.isalpha()]
+    if not letters:
+        return None
+    if sum("\u0900" <= char <= "\u097f" for char in letters) >= 0.3 * len(letters):
+        return "devanagari"
+    words = _WORD.findall(message.lower())
+    hindi = sum(word in _HINGLISH_WORDS for word in words)
+    return "hinglish" if hindi >= 2 and hindi >= 0.3 * len(words) else None
+
+
+def build_system_prompt(memory: dict, language: str | None = None, style: str | None = None) -> dict:
+    text = SYSTEM_PROMPT + (LANGUAGE_FIXED.format(language=language) if language else LANGUAGE_AUTO)
+    if not language and style:
+        text += {"hinglish": STYLE_HINGLISH, "devanagari": STYLE_DEVANAGARI}[style]
     # Values are JSON-encoded so a stored memory cannot add lines that look like new instructions.
     facts = [f"- {json.dumps(str(key), ensure_ascii=False)}: {json.dumps(value, ensure_ascii=False)}"
              for category in memory.values() if isinstance(category, dict) for key, value in category.items()]
@@ -51,9 +106,13 @@ def build_system_prompt(memory: dict) -> dict:
     return {"role": "system", "content": text}
 
 
-def build_prompt(memory: dict, history: list[dict], message: str, web_context: str | None = None) -> list[dict]:
-    """Build trusted instructions, then history, untrusted references, then the request."""
-    prompt = [build_system_prompt(memory), *history]
+def build_prompt(memory: dict, history: list[dict], message: str, web_context: str | None = None,
+                 language: str | None = None) -> list[dict]:
+    """Build trusted instructions, then history, untrusted references, then the request.
+
+    ``language`` fixes the reply language (e.g. "Hindi"); None means reply in the user's language.
+    """
+    prompt = [build_system_prompt(memory, language, detect_reply_style(message)), *history]
     if web_context:
         prompt.append({
             "role": "user",

@@ -30,6 +30,10 @@
 # (plans, comparisons, proofs, word problems); "on" / "off" force it.
 # planning = "auto"
 
+# Reply language. "auto" = answer in the language you write in (Hindi, Hinglish, English, ...).
+# A language name such as "Hindi" makes Seal always answer in that language.
+# language = "auto"
+
 # Model creativity, 0 to 2.
 # temperature = 0.2
 

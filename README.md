@@ -12,10 +12,11 @@ SealOS is a local-first, privacy-first personal AI assistant. The long-term goal
 - **Thinks harder only when needed:** multi-step questions (plans, comparisons, word problems, "step by step") use the model's slower thinking mode; everyday questions stay fast.
 - **Honest about outdated knowledge:** for questions like "who is the president of…", Seal adds a note that things may have changed and offers to look it up.
 - **Built-in tools that never guess:** calculator (safe — it cannot run code; understands "what's 5 plus 3", "15% of 80", "add 12 and 30"), date and time, stopwatch, countdown timer ("remind me in 10 minutes"). It says plainly that it can't set alarms for a clock time yet.
+- **Speaks your language:** Seal answers in the language you write in, including Hindi and Hinglish, or always in one language you choose. Built-in tool replies (timers, calculator, notes) are still in English.
 - **Plans and checks hard questions:** for multi-step questions Seal first plans the steps, then answers (using the calculator for any maths), then checks its own answer and corrects it before replying. This is slower, so it only happens for questions that need it.
 - **The model can use the tools itself** for requests the built-in rules miss, like "split 1,240 three ways and add a 10% tip" or "set a timer for the length of a football half". It only gets the local tools above, never web search or memory, and its answers use the tools' exact results.
 - **Web search only when you ask** ("search for…", "look up…", "latest news on…", "what's the weather in…"). Only the search words are sent, results are treated as untrusted, and web search can be switched off.
-- **Memory only when you ask:** say "remember that my favourite game is chess". Each memory records when it was saved and which message it came from.
+- **Memory only when you ask:** say "remember that my favourite game is chess" (or in Hindi, "yaad rakhna ki ..."). Each memory records when it was saved and which message it came from.
 - **Conversation history** saved per profile. Older messages are moved to monthly archive files, never deleted.
 - **Safe storage:**
   - Files are written atomically.
@@ -74,6 +75,7 @@ timezone = "Asia/Kolkata"
 | `SEALOS_THINK` | `think` | `auto` | Let thinking models (qwen3) reason before answering: `auto` only for multi-step questions, or `on` / `off`. Thinking is several times slower |
 | `SEALOS_TOOLS` | `tools` | `auto` | Let the model call the local tools itself: `auto` only when a message looks like it needs one, or `on` / `off` |
 | `SEALOS_PLANNING` | `planning` | `auto` | Plan, answer and self-check hard questions before replying: `auto` only for multi-step questions, or `on` / `off`. Several times slower |
+| `SEALOS_LANGUAGE` | `language` | `auto` | Reply language: `auto` follows the language you write in, or a name such as `Hindi` |
 | `SEALOS_TEMPERATURE` | `temperature` | `0.2` | Model creativity (0–2) |
 | `SEALOS_WEB_SEARCH` | `web_search` | `on` | `off` / `false` disables all internet search |
 | `SEALOS_TIMEZONE` | `timezone` | system time | IANA timezone, e.g. `Asia/Kolkata` |

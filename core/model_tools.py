@@ -121,8 +121,17 @@ _MATHS_WORDS = re.compile(
     r"|convert|cost|costs|price|pay|discount|tax|interest|how much|how many|altogether|left over|remain\w*|half|double|twice)\b"
 )
 _TIME_WORDS = re.compile(r"\b(?:timer|stopwatch|countdown|what time|the time|what day|today'?s date|how long until|from now|o'?clock)\b")
+# Hindi in Latin letters (Hinglish) and in Devanagari. Devanagari vowel signs are not word characters,
+# so those words are matched without word boundaries.
+_MATHS_WORDS_HINDI = re.compile(
+    r"\b(?:kitna|kitne|kitni|jodo|jod|ghatao|guna|bhag|baanto|baant|pratishat|kul|har ek|prati)\b"
+    r"|कितना|कितने|कितनी|जोड़|घटा|गुणा|भाग|बांट|बाँट|प्रतिशत|कुल|प्रति"
+)
+_TIME_WORDS_HINDI = re.compile(r"\b(?:kitne baje|kya samay|kya time|ghante baad|minute baad|minat)\b|टाइमर|स्टॉपवॉच|बजे|समय|मिनट|घंटे")
 
 
 def might_need_tools(message: str) -> bool:
     text = message.lower()
-    return bool(_TIME_WORDS.search(text) or (_NUMBER.search(text) and _MATHS_WORDS.search(text)))
+    if _TIME_WORDS.search(text) or _TIME_WORDS_HINDI.search(text):
+        return True
+    return bool(_NUMBER.search(text) and (_MATHS_WORDS.search(text) or _MATHS_WORDS_HINDI.search(text)))

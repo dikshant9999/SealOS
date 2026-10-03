@@ -21,8 +21,13 @@ _REMEMBER_COMMAND = re.compile(
 )
 
 
+# Hindi / Hinglish "remember this" ("yaad rakhna ki ...", "... yeh yaad rakho", "याद रखना"), anywhere in the message.
+_REMEMBER_HINDI = re.compile(r"\byaad rakh(?:o|na|iye|ein|en|oge|na ki)?\b|याद रख")
+
+
 def is_remember_request(text: str) -> bool:
-    return bool(_REMEMBER_COMMAND.match(text.lower().strip()))
+    text = text.lower().strip()
+    return bool(_REMEMBER_COMMAND.match(text) or _REMEMBER_HINDI.search(text))
 
 
 def is_explicit_web_request(text: str) -> bool:

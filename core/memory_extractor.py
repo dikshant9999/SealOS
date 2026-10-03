@@ -19,6 +19,9 @@ a preference; "pizza is my favorite food" is. "I played chess yesterday" is not 
 hobby; "I regularly play chess" is. Do not convert "I am doing X" into "I like X".
 Only include one object per distinct fact; do not duplicate equivalent values.
 
+The message may be in any language or a mix (for example Hinglish). Write keys in English snake_case,
+and keep each value in the words and script the user used.
+
 Return exactly:
 {"memories": [{"category": "personal", "key": "name", "value": "Daksh"}]}
 Allowed categories: personal, preferences, projects, people, facts.

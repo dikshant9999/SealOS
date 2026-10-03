@@ -35,7 +35,8 @@ Checking step (internal):
 - Check the draft carefully: does it answer exactly what was asked, are the facts and every calculation right,
   is anything important missing, and does it follow the response style rules above?
 - If the draft is correct and complete, reply with exactly: OK
-- Otherwise reply with only the corrected full answer, written to the user. Do not mention the draft or this check."""
+- Otherwise reply with only the corrected full answer, written to the user in the language the language rules above
+  require. Do not mention the draft or this check."""
 
 _OK = re.compile(r"^\W*ok\W*$", re.IGNORECASE)
 # Small models sometimes describe the draft instead of rewriting it; such commentary is not an answer.

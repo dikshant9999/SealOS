@@ -42,6 +42,10 @@ def print_reply(brain: Brain, message: str) -> None:
 
 def main(*, brain_factory: Callable[[], Brain] = Brain,
          health_check: Callable[[Settings], HealthReport] = check_health) -> int:
+    # Replies can be in any language; if the output can't show a character (e.g. redirected to a file with a
+    # legacy Windows code page), print a replacement instead of crashing.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
     try:
         settings = load_settings()
         configure_logging(settings)
