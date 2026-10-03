@@ -5,7 +5,7 @@ import os
 import re
 from dataclasses import dataclass
 from time import perf_counter
-from typing import Any
+from typing import Any, Iterator
 
 import httpx  # Installed with (and used by) the ollama package; needed to classify transport failures.
 import ollama
@@ -116,14 +116,16 @@ def _thinking_unsupported(error: BaseException) -> bool:
     return ("think" in message and "support" in message) or (isinstance(error, TypeError) and "think" in message)
 
 
-def _call_model(settings: Settings, selected_model: str, messages: list[dict]) -> Any:
+def _call_model(settings: Settings, selected_model: str, messages: list[dict], *, think: bool, stream: bool = False) -> Any:
     request = dict(
         model=selected_model,
         messages=messages,
         options={"temperature": settings.temperature},
         keep_alive=settings.ollama_keep_alive,
-        think=settings.think,
+        think=think,
     )
+    if stream:
+        request["stream"] = True
     try:
         return chat(**request)
     except Exception as error:
@@ -135,13 +137,45 @@ def _call_model(settings: Settings, selected_model: str, messages: list[dict]) -
         return chat(**request)
 
 
-def generate(messages: list[dict], *, model: str | None = None) -> str:
-    """Generate one response and validate the shape returned by Ollama."""
+def _resolve_think(settings: Settings, think: bool | None) -> bool:
+    """Explicit settings win; in "auto" mode the caller's hint decides (default: no thinking)."""
+    if settings.think_mode == "on":
+        return True
+    if settings.think_mode == "off":
+        return False
+    return bool(think)
+
+
+def _log_timings(settings: Settings, model: str, think: bool, started: float, final: Any,
+                 first_token_ms: float | None = None, thinking_chars: int | None = None) -> None:
+    if not settings.log_timings:
+        return
+    eval_count, eval_duration = _field(final, "eval_count"), _field(final, "eval_duration")
+    load_duration, prompt_tokens = _field(final, "load_duration"), _field(final, "prompt_eval_count")
+    if thinking_chars is None:
+        message = _field(final, "message")
+        thinking = _field(message, "thinking") if message is not None else None
+        thinking_chars = len(thinking) if isinstance(thinking, str) else 0
+    logger.info(
+        "ollama_generation model=%s think=%s elapsed_ms=%.0f first_token_ms=%s load_ms=%s prompt_tokens=%s "
+        "output_tokens=%s tokens_per_second=%s thinking_chars=%s",
+        model, think, (perf_counter() - started) * 1000,
+        round(first_token_ms) if first_token_ms is not None else None,
+        round(load_duration / 1_000_000) if isinstance(load_duration, int) else None,
+        prompt_tokens, eval_count,
+        round(eval_count / (eval_duration / 1e9), 1) if isinstance(eval_count, int) and eval_duration else None,
+        thinking_chars,
+    )
+
+
+def generate(messages: list[dict], *, model: str | None = None, think: bool | None = None) -> str:
+    """Generate one complete response and validate the shape returned by Ollama."""
     settings = load_settings()
     selected_model = model or settings.model
+    use_think = _resolve_think(settings, think)
     started = perf_counter()
     try:
-        response = _call_model(settings, selected_model, messages)
+        response = _call_model(settings, selected_model, messages, think=use_think)
     except Exception as error:  # External-library boundary: every failure is classified and re-raised.
         classified = classify_error(error, model=selected_model)
         logger.warning("Ollama generation failed: %s (%s: %s)", classified, type(error).__name__, error)
@@ -155,21 +189,93 @@ def generate(messages: list[dict], *, model: str | None = None) -> str:
         content = _THINK_BLOCK.sub("", content, count=1)  # some model versions inline their reasoning
     if not isinstance(content, str) or not content.strip():
         raise LLMResponseError("Ollama returned an empty response.")
-    if settings.log_timings:
-        eval_count, eval_duration = _field(response, "eval_count"), _field(response, "eval_duration")
-        load_duration, prompt_tokens = _field(response, "load_duration"), _field(response, "prompt_eval_count")
-        message = _field(response, "message")
-        thinking = _field(message, "thinking") if message is not None else None
-        logger.info(
-            "ollama_generation model=%s think=%s elapsed_ms=%.0f load_ms=%s prompt_tokens=%s output_tokens=%s "
-            "tokens_per_second=%s thinking_chars=%s",
-            selected_model, settings.think, (perf_counter() - started) * 1000,
-            round(load_duration / 1_000_000) if isinstance(load_duration, int) else None,
-            prompt_tokens, eval_count,
-            round(eval_count / (eval_duration / 1e9), 1) if isinstance(eval_count, int) and eval_duration else None,
-            len(thinking) if isinstance(thinking, str) else 0,
-        )
+    _log_timings(settings, selected_model, use_think, started, response)
     return content.strip()
+
+
+class _InlineThinkFilter:
+    """Hide a leading <think>...</think> block from streamed text."""
+
+    def __init__(self):
+        self._buffer, self._state = "", "start"  # start -> (thinking ->) passing
+
+    def feed(self, text: str) -> str:
+        if self._state == "passing":
+            return text
+        self._buffer += text
+        if self._state == "start":
+            stripped = self._buffer.lstrip()
+            if not stripped:
+                return ""
+            if "<think>".startswith(stripped[:7]) and len(stripped) < 7:
+                return ""  # could still become "<think>"
+            if not stripped.startswith("<think>"):
+                self._state, out, self._buffer = "passing", stripped, ""
+                return out
+            self._state = "thinking"
+        end = self._buffer.find("</think>")
+        if end < 0:
+            return ""
+        out = self._buffer[end + len("</think>"):].lstrip()
+        self._state, self._buffer = "passing", ""
+        return out
+
+    def flush(self) -> str:
+        out = self._buffer.lstrip() if self._state == "start" else ""
+        self._buffer = ""
+        return out
+
+
+def generate_stream(messages: list[dict], *, model: str | None = None, think: bool | None = None) -> Iterator[str]:
+    """Yield the response text in pieces as Ollama produces it.
+
+    Raises the same classified LLM errors as generate(), either before the first piece or mid-stream.
+    """
+    settings = load_settings()
+    selected_model = model or settings.model
+    use_think = _resolve_think(settings, think)
+    started = perf_counter()
+    first_token_ms, produced, thinking_chars, final = None, False, 0, None
+    chunk_count, raw_chars = 0, 0
+    hide_inline = _InlineThinkFilter()
+    try:
+        for chunk in _call_model(settings, selected_model, messages, think=use_think, stream=True):
+            final = chunk
+            chunk_count += 1
+            message = _field(chunk, "message")
+            thinking = _field(message, "thinking") if message is not None else None
+            if isinstance(thinking, str):
+                thinking_chars += len(thinking)
+            piece = _field(message, "content") if message is not None else None
+            if not isinstance(piece, str) or not piece:
+                continue
+            raw_chars += len(piece)
+            visible = hide_inline.feed(piece)
+            if visible:
+                if first_token_ms is None:
+                    first_token_ms = (perf_counter() - started) * 1000
+                produced = produced or bool(visible.strip())
+                yield visible
+        rest = hide_inline.flush()
+        if rest:
+            produced = produced or bool(rest.strip())
+            yield rest
+    except LLMError:
+        raise
+    except Exception as error:  # External-library boundary: every failure is classified and re-raised.
+        classified = classify_error(error, model=selected_model)
+        logger.warning("Ollama streaming failed: %s (%s: %s)", classified, type(error).__name__, error)
+        raise classified from error
+    if not produced:
+        # Nothing has been shown yet, so one complete (non-streamed) retry is safe and invisible to the user.
+        logger.warning(
+            "Ollama stream produced no visible answer (model=%s think=%s chunks=%d content_chars=%d thinking_chars=%d "
+            "done_reason=%s); retrying once without streaming.",
+            selected_model, use_think, chunk_count, raw_chars, thinking_chars, _field(final, "done_reason"),
+        )
+        yield generate(messages, model=selected_model, think=use_think)
+        return
+    _log_timings(settings, selected_model, use_think, started, final, first_token_ms, thinking_chars)
 
 
 @dataclass(frozen=True)

@@ -13,14 +13,16 @@ from core.context_selector import select_context
 from core.memory_extractor import extract_memory
 from core.memory_selector import select_memory
 from core.prompt_builder import build_prompt
-from core.router import detect_intent, extract_search_query
+from core.router import detect_intent, extract_search_query, math_expression, may_need_current_information, needs_deep_thinking
 from core.web_context import build_web_context
-from llm.ollama_client import LLMError, generate
+from llm.ollama_client import LLMError, generate, generate_stream
 from memory.manager import load_history, load_memory, save_extracted_memories, save_history
 
 
 logger = logging.getLogger(__name__)
 HISTORY_NOT_SAVED_NOTE = "Note: I couldn't save this conversation, so I may not remember it later."
+OUTDATED_NOTE_WEB = "This may have changed since my training. Say \"look up\" followed by your question if you want me to check the web."
+OUTDATED_NOTE_NO_WEB = "This may have changed since my training, and web search is turned off."
 WEB_SEARCH_FAILED_REPLY = "I couldn't retrieve web results for that right now."
 NOTHING_TO_REMEMBER_REPLY = "I couldn't find a clear fact to remember in that. Try something like: remember that my favourite game is chess."
 WEB_SEARCH_DISABLED_REPLY = "Web search is turned off (SEALOS_WEB_SEARCH=off), so I can't look that up."
@@ -44,10 +46,17 @@ class ChatResult:
     used_web: bool = False
     remembered: tuple[tuple[str, str, object], ...] = ()
     error: str | None = None  # e.g. "LLMTimeoutError", "WebSearchError", "MemorySaveError", "ToolError"
+    streamed: bool = False  # the text was already delivered piece by piece through on_text
+    used_thinking: bool = False
+    outdated_note: str | None = None  # set when the answer may depend on information newer than the model
+
+    def notes(self) -> list[str]:
+        """Short notes a plain-text interface should show after the answer."""
+        return [note for note in (self.outdated_note, HISTORY_NOT_SAVED_NOTE if self.history_save_failed else None) if note]
 
     def display_text(self) -> str:
-        """Text for plain-text interfaces: adds a truthful note when the exchange could not be saved."""
-        return f"{self.text}\n\n{HISTORY_NOT_SAVED_NOTE}" if self.history_save_failed else self.text
+        """Text for plain-text interfaces: the answer plus any notes."""
+        return "\n\n".join([self.text, *self.notes()])
 
 
 class Brain:
@@ -56,8 +65,11 @@ class Brain:
     def __init__(self, *, generator=generate, extractor=extract_memory, history_loader=load_history,
                  history_saver=save_history, memory_loader=load_memory, memory_saver=save_extracted_memories,
                  searcher=web_search, clock: SystemClock | None = None, stopwatch: Stopwatch | None = None,
-                 timers: TimerManager | None = None):
+                 timers: TimerManager | None = None, streamer=None):
         self.generator = generator
+        # Streaming uses the real Ollama stream only with the real generator; injected generators are
+        # replayed as a single piece so tests and alternative backends behave the same way.
+        self.streamer = streamer if streamer is not None else (generate_stream if generator is generate else None)
         self.extractor = extractor
         self.history_loader = history_loader
         self.history_saver = history_saver
@@ -81,7 +93,11 @@ class Brain:
 
     def _run_tool(self, intent: str, message: str) -> str | None:
         if intent == "calculator":
-            return calculate(message)
+            return calculate(math_expression(message) or message)
+        if intent == "alarm_unsupported":
+            return "I can't set alarms or reminders for a specific time yet. I can run a countdown timer, like: set a timer for 10 minutes."
+        if intent == "world_time_unsupported":
+            return f"I can only tell the time where I am. {self.clock.time_response()}"
         if intent == "clock_date":
             return self.clock.date_response()
         if intent == "clock_time":
@@ -146,8 +162,25 @@ class Brain:
         """Plain-text reply for simple interfaces such as the terminal."""
         return self.respond(message).display_text()
 
-    def respond(self, message: str) -> ChatResult:
-        """Handle one user message and describe what happened."""
+    def _generate(self, prompt: list[dict], think: bool, on_text) -> str:
+        if on_text is None:
+            return self.generator(prompt, think=think) if self.generator is generate else self.generator(prompt)
+        if self.streamer is None:
+            reply = self.generator(prompt)
+            on_text(reply)
+            return reply
+        pieces = []
+        for piece in self.streamer(prompt, think=think) if self.streamer is generate_stream else self.streamer(prompt):
+            pieces.append(piece)
+            on_text(piece)
+        return "".join(pieces).strip()
+
+    def respond(self, message: str, on_text=None) -> ChatResult:
+        """Handle one user message and describe what happened.
+
+        If ``on_text`` is given, model answers are delivered to it piece by piece as they are generated
+        (result.streamed is then True); tool answers and error messages are only returned in the result.
+        """
         message = normalise_message(message)
         if not message:
             return ChatResult("Please type a message.")
@@ -191,10 +224,18 @@ class Brain:
         else:
             web_context = None
         prompt = self._timed("prompt_build", lambda: build_prompt(relevant_memory, select_context(history, message), message, web_context))
+        think = needs_deep_thinking(message)
+        delivered = []
+        stream_to = None if on_text is None else (lambda piece: (delivered.append(piece), on_text(piece)))
         try:
-            reply = self._timed("llm_generate", lambda: self.generator(prompt))
+            reply = self._timed("llm_generate", lambda: self._generate(prompt, think, stream_to))
         except LLMError as error:
             # The failure reply is not a real assistant turn, so this exchange is not added to history.
             logger.warning("LLM generation failed (%s): %s; exchange not saved to history.", type(error).__name__, error)
-            return ChatResult(error.user_message, intent, used_web=web_context is not None, error=type(error).__name__)
-        return self._record_exchange(message, reply, history, history_available, intent=intent, used_web=web_context is not None)
+            return ChatResult(error.user_message, intent, used_web=web_context is not None, error=type(error).__name__,
+                              streamed=False, used_thinking=think)
+        outdated = None
+        if intent == "llm" and may_need_current_information(message):
+            outdated = OUTDATED_NOTE_WEB if self.web_search_enabled else OUTDATED_NOTE_NO_WEB
+        return self._record_exchange(message, reply, history, history_available, intent=intent, used_web=web_context is not None,
+                                     streamed=bool(delivered), used_thinking=think, outdated_note=outdated)

@@ -39,30 +39,128 @@ def extract_search_query(message: str) -> str:
     return message[start:start + len(query)] if start >= 0 else query
 
 
+# ---------------------------------------------------------------- everyday maths phrasing
+_NUM = r"-?\d+(?:\.\d+)?"
+_ARITHMETIC = re.compile(r"[0-9.\+\-\*\/\(\)\%\s]+")
+_MATH_PREFIX = re.compile(
+    r"^(?:(?:hey |ok |okay )?seal[, ]+)?(?:please |can you |could you |tell me )?"
+    r"(?:what(?:'s| is)|whats|calculate|compute|work out|how much is|evaluate)\s+"
+)
+_WORD_OPERATORS = [
+    (r"\bmultiplied by\b|\btimes\b|(?<=\d)\s*x\s*(?=-?\d)|×", "*"),
+    (r"\bdivided by\b|\bover\b|÷", "/"),
+    (r"\bplus\b", "+"),
+    (r"\bminus\b", "-"),
+    (r"\bto the power of\b", "**"),
+]
+_VERB_FORMS = [
+    (re.compile(rf"(?:add|sum of|the sum of) ({_NUM}) (?:and|to|plus) ({_NUM})"), "{0} + {1}"),
+    (re.compile(rf"subtract ({_NUM}) from ({_NUM})"), "{1} - {0}"),
+    (re.compile(rf"multiply ({_NUM}) (?:by|and|with) ({_NUM})"), "{0} * {1}"),
+    (re.compile(rf"divide ({_NUM}) by ({_NUM})"), "{0} / {1}"),
+    (re.compile(rf"({_NUM}) ?(?:%|percent) of ({_NUM})"), "{0} / 100 * {1}"),
+    (re.compile(rf"(?:the )?square of ({_NUM})|({_NUM}) squared"), "({0}) ** 2"),
+    (re.compile(rf"({_NUM}) cubed"), "({0}) ** 3"),
+]
+
+
+def math_expression(message: str) -> str | None:
+    """Turn everyday arithmetic phrasing ("what's 5 plus 3", "15% of 80") into an expression, or None."""
+    text = message.lower().strip().rstrip("?.! ")
+    text = _MATH_PREFIX.sub("", text, count=1).replace(",", "").strip()
+    for pattern, template in _VERB_FORMS:
+        match = pattern.fullmatch(text)
+        if match:
+            values = [group for group in match.groups() if group is not None]
+            return template.format(*values)
+    for pattern, operator in _WORD_OPERATORS:
+        text = re.sub(pattern, f" {operator} ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if text and _ARITHMETIC.fullmatch(text) and re.search(r"\d", text) and re.search(r"\d\s*[-+*/%]", text):
+        return text
+    return None
+
+
+# ---------------------------------------------------------------- timers, alarms and clock phrasing
+_DURATION = r"\d+(?:\.\d+)?\s*(?:hours?|hrs?|minutes?|mins?|seconds?|secs?)\b"
+_TIMER_SET = re.compile(
+    rf"\b(?:set|start|create)\b.*\btimer\b|\btimer for\b|\b{_DURATION}\s*(?:timer|countdown)\b|\bcountdown\b"
+    rf"|\b(?:remind|alert|ping|tell) me in\s+{_DURATION}"
+)
+_ALARM = re.compile(
+    r"\b(?:set|create|add)\b.*\balarm\b|\balarm (?:for|at)\b|\bwake me(?: up)? at\b"
+    r"|\bremind me (?:at|on|tomorrow|tonight|next)\b"
+)
+_TIMER_STATUS = re.compile(
+    r"\b(?:timer status|time left|time remaining|how much time.*(?:timer|left)|how long (?:is )?left"
+    r"|(?:is|has) the timer (?:done|finished|up|over|gone off)|check (?:the |my )?timer)\b"
+)
+_WORLD_TIME = re.compile(r"\btime (?:is it )?(?:right now |now )?in\s+(?!the morning|the evening|the afternoon)[a-z]")
+
+
+# ---------------------------------------------------------------- answer style hints
+_DEEP_THINKING = re.compile(
+    r"\bstep[- ]by[- ]step\b|\bthink (?:carefully|hard|it through|deeply|about it)\b|\bwork (?:it|this) out\b"
+    r"|\bprove\b|\bsolve\b|\bderive\b|\b(?:make|create|write) (?:a|me a) plan\b|\bplan (?:a|an|my|the|out)\b"
+    r"|\bpros and cons\b|\bcompare\b|\bdebug\b|\bpuzzle\b|\briddle\b|\blogic(?:al)? problem\b"
+)
+_QUANTITY_QUESTION = re.compile(r"\bhow (?:many|much|long|far|fast|old)\b|\bwhat is the (?:total|difference|average)\b")
+_FIRST_PERSON = re.compile(r"\b(?:i|i'm|im|i've|my|me|mine|we|our|us)\b")
+_TIME_SENSITIVE = re.compile(
+    r"\bwho (?:is|are|was) (?:the )?(?:current |new |present )?(?:president|prime minister|pm|ceo|chancellor|king|queen|pope"
+    r"|chief minister|governor|mayor|captain|coach|leader|head|chairman|owner)\b"
+    r"|\bwho (?:won|is winning|will win)\b|\b(?:latest|newest|recent|current|upcoming)\b"
+    r"|\b(?:price|cost|exchange rate|stock|score|standings|ranking)s? (?:of|for)\b|\brelease date\b"
+    r"|\bstill (?:alive|open|available|the)\b|\b20(?:2[4-9]|[3-9]\d)\b"
+)
+
+
+_QUESTION_START = re.compile(r"(?:who|what|when|where|which|how|is|are|was|were|did|does|do|has|have|can|tell me|give me)\b")
+
+
+def needs_deep_thinking(message: str) -> bool:
+    """Questions that look multi-step (plans, proofs, word problems) are worth the slower thinking mode."""
+    text = message.lower()
+    if _DEEP_THINKING.search(text):
+        return True
+    numbers = re.findall(r"\d+(?:\.\d+)?", text)
+    return len(numbers) >= 2 and len(text) >= 60 and bool(_QUANTITY_QUESTION.search(text))
+
+
+def may_need_current_information(message: str) -> bool:
+    """Factual questions whose answer may have changed since the model was trained (not about the user)."""
+    text = message.lower().strip()
+    is_question = text.endswith("?") or bool(_QUESTION_START.match(text))
+    return is_question and bool(_TIME_SENSITIVE.search(text)) and not _FIRST_PERSON.search(text)
+
+
 def detect_intent(message: str) -> str:
     text = message.lower().strip()
     if text in {"exit", "quit"}:
         return "exit"
-    if re.fullmatch(r"[0-9.\+\-\*\/\(\)\%\s]+", text):
+    if _ARITHMETIC.fullmatch(text) or math_expression(text):
         return "calculator"
-    if re.search(r"\b(set|start) (a )?timer\b", text):
-        return "timer_set"
-    if re.search(r"\b(cancel|stop|clear|reset) (the )?timer\b", text):
+    if _ALARM.search(text):
+        return "alarm_unsupported"
+    if re.search(r"\b(cancel|stop|clear|reset|end) (the |my )?timer\b", text):
         return "timer_cancel"
-    if re.search(r"\b(timer status|time left|time remaining|how much time.*timer)\b", text):
+    if _TIMER_STATUS.search(text):
         return "timer_status"
+    if _TIMER_SET.search(text):
+        return "timer_set"
     if re.search(r"\b(start|begin) (the )?(stopwatch|counting)\b", text):
         return "stopwatch_start"
     if re.search(r"\b(stop|pause) (the )?stopwatch\b", text):
         return "stopwatch_stop"
     if re.search(r"\b(reset|clear) (the )?stopwatch\b", text):
         return "stopwatch_reset"
-    if re.search(r"\b(stopwatch|elapsed time|seconds have passed|how long has.*passed)\b", text):
+    if re.search(r"\b(stopwatch|elapsed time|seconds have passed|how long has.*passed|how much time has passed)\b", text):
         return "stopwatch_elapsed"
-    if re.search(r"\bwhat date is it\b|\b(what('?s| is)|tell me) (the )?(current )?date\b|\bwhat day is it\b|\btoday'?s date\b", text):
+    if re.search(r"\bwhat date is it\b|\b(what('?s| is)|tell me) (the )?(current |today'?s )?date\b"
+                 r"|\b(what|which) day is (it|today)\b|\btoday'?s date\b|\bwhat'?s today\b", text):
         return "clock_date"
-    if re.search(r"\b(what('?s| is)|tell me) (the )?(current )?time\b|\bwhat time is it\b", text):
-        return "clock_time"
+    if re.search(r"\b(what('?s| is)|tell me) (the )?(current )?time\b|\bwhat time is it\b|\btime now\b", text):
+        return "world_time_unsupported" if _WORLD_TIME.search(text) else "clock_time"
     if is_remember_request(text):
         return "remember"
     return "web" if is_explicit_web_request(text) else "llm"

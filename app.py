@@ -15,6 +15,28 @@ from llm.ollama_client import HealthReport, check_health
 from memory.manager import PersistenceError, initialize_profile
 
 
+def print_reply(brain: Brain, message: str) -> None:
+    """Show the answer as it is generated, then any notes."""
+    shown = []
+
+    def show(piece: str) -> None:
+        if not shown:
+            print("\nSeal: ", end="", flush=True)
+            piece = piece.lstrip()
+        shown.append(piece)
+        print(piece, end="", flush=True)
+
+    result = brain.respond(message, on_text=show)
+    if result.streamed:
+        print()
+        for note in result.notes():
+            print(f"\n{note}")
+    elif shown:  # the answer broke off part-way; finish the line and explain
+        print(f"\n\nSeal: {result.display_text()}")
+    else:
+        print(f"\nSeal: {result.display_text()}")
+
+
 def main(*, brain_factory: Callable[[], Brain] = Brain,
          health_check: Callable[[Settings], HealthReport] = check_health) -> int:
     try:
@@ -57,7 +79,7 @@ def main(*, brain_factory: Callable[[], Brain] = Brain,
             if message.lower() in {"exit", "quit"}:
                 print("\nSeal: Goodbye.")
                 return 0
-            print(f"\nSeal: {brain.chat(message)}")
+            print_reply(brain, message)
     except KeyboardInterrupt:
         print("\nSeal: Goodbye.")
         return 0

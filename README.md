@@ -8,8 +8,10 @@ SealOS is a local-first, privacy-first personal AI assistant. The long-term goal
 
 ## What works today
 
-- **Local chat** with a model running in [Ollama](https://ollama.com) (default `qwen3:8b`). Nothing is sent to a cloud AI.
-- **Built-in tools that never guess:** calculator (safe — it cannot run code), date and time, stopwatch, countdown timer.
+- **Local chat** with a model running in [Ollama](https://ollama.com) (default `qwen3:8b`). Nothing is sent to a cloud AI. Answers appear word by word as they are generated.
+- **Thinks harder only when needed:** multi-step questions (plans, comparisons, word problems, "step by step") use the model's slower thinking mode; everyday questions stay fast.
+- **Honest about outdated knowledge:** for questions like "who is the president of…", Seal adds a note that things may have changed and offers to look it up.
+- **Built-in tools that never guess:** calculator (safe — it cannot run code; understands "what's 5 plus 3", "15% of 80", "add 12 and 30"), date and time, stopwatch, countdown timer ("remind me in 10 minutes"). It says plainly that it can't set alarms for a clock time yet.
 - **Web search only when you ask** ("search for…", "look up…", "latest news on…", "what's the weather in…"). Only the search words are sent, results are treated as untrusted, and web search can be switched off.
 - **Memory only when you ask:** say "remember that my favourite game is chess". Each memory records when it was saved and which message it came from.
 - **Conversation history** saved per profile. Older messages are moved to monthly archive files, never deleted.
@@ -42,7 +44,7 @@ At startup SealOS checks that Ollama is reachable and the model is installed. Ty
 
 | You type | What happens |
 |---|---|
-| `12 * (3 + 4)` | Calculator answers (no model involved) |
+| `12 * (3 + 4)` or `what's 15% of 80` | Calculator answers (no model involved) |
 | `what time is it?` | Local clock |
 | `set a timer for 10 minutes` / `time left` | Countdown timer |
 | `remember that my favourite game is chess` | Saved to memory, with when and where it came from |
@@ -67,7 +69,7 @@ timezone = "Asia/Kolkata"
 | `SEALOS_LLM_TIMEOUT_SECONDS` | `llm_timeout_seconds` | `120` | Maximum wait for a model reply |
 | `SEALOS_OLLAMA_HEALTH_TIMEOUT_SECONDS` | `ollama_health_timeout_seconds` | `5` | Maximum wait for the startup check |
 | `SEALOS_OLLAMA_KEEP_ALIVE` | `ollama_keep_alive` | `5m` | How long Ollama keeps the model loaded |
-| `SEALOS_THINK` | `think` | `off` | Let thinking models (qwen3) reason before answering. Much slower |
+| `SEALOS_THINK` | `think` | `auto` | Let thinking models (qwen3) reason before answering: `auto` only for multi-step questions, or `on` / `off`. Thinking is several times slower |
 | `SEALOS_TEMPERATURE` | `temperature` | `0.2` | Model creativity (0–2) |
 | `SEALOS_WEB_SEARCH` | `web_search` | `on` | `off` / `false` disables all internet search |
 | `SEALOS_TIMEZONE` | `timezone` | system time | IANA timezone, e.g. `Asia/Kolkata` |
@@ -144,8 +146,8 @@ Folders such as `voice/`, `vision/`, `speaker/`, `automation/`, `api/`, `desktop
 
 ## Roadmap
 
-1. **Foundation** ← finishing now
-2. Brain / reasoning
+1. **Foundation** ✓ complete
+2. **Brain / reasoning** ← in progress
 3. Tool system
 4. Memory 2.0 (inspect, explain and forget memories)
 5. Situational context

@@ -55,7 +55,7 @@ class Settings:
     ollama_health_timeout_seconds: float = DEFAULT_OLLAMA_HEALTH_TIMEOUT_SECONDS
     ollama_host: str | None = None
     web_search_enabled: bool = True
-    think: bool = False
+    think_mode: str = "auto"
 
 
 def _validate_user_id(user_id: str, users_dir: Path) -> str:
@@ -143,6 +143,17 @@ def read_config_file(path: Path) -> dict[str, str]:
     return values
 
 
+def _think_mode(environment: Mapping[str, str]) -> str:
+    value = environment.get("SEALOS_THINK", "").strip().lower()
+    if value in {"", "auto"}:
+        return "auto"
+    if value in {"on", "true", "1", "yes"}:
+        return "on"
+    if value in {"off", "false", "0", "no"}:
+        return "off"
+    raise ConfigurationError("SEALOS_THINK must be 'auto', 'on' or 'off'.")
+
+
 def load_settings(*, base_dir: Path | None = None, environ: Mapping[str, str] | None = None) -> Settings:
     """Load settings from environment variables and, for the real process environment, sealos.toml.
 
@@ -194,6 +205,7 @@ def load_settings(*, base_dir: Path | None = None, environ: Mapping[str, str] | 
         ),
         ollama_host=_validate_ollama_host(host) if (host := environment.get("SEALOS_OLLAMA_HOST", "").strip()) else None,
         web_search_enabled=_switch(environment, "SEALOS_WEB_SEARCH", True),
-        # Thinking models (e.g. qwen3) reason silently before answering; that is much slower, so it is off by default.
-        think=_switch(environment, "SEALOS_THINK", False),
+        # Thinking models (e.g. qwen3) reason silently before answering, which is several times slower.
+        # "auto" thinks only for questions that look multi-step; "on"/"off" force it.
+        think_mode=_think_mode(environment),
     )

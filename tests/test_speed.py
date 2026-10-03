@@ -1,4 +1,4 @@
-"""Response speed: thinking is off by default, safely retried without, and timings are logged."""
+"""Response speed: thinking only when needed, safely retried without, and timings are logged."""
 
 import logging
 from types import SimpleNamespace
@@ -24,11 +24,30 @@ def capture(monkeypatch, response=None, errors=()):
     return calls
 
 
-def test_thinking_is_off_by_default(monkeypatch):
+def test_thinking_is_off_unless_requested_in_auto_mode(monkeypatch):
     calls = capture(monkeypatch)
     assert generate([]) == "ok"
+    assert generate([], think=True) == "ok"
+    assert [call["think"] for call in calls] == [False, True]
+    assert load_settings(environ={}).think_mode == "auto"
+
+
+def test_thinking_can_be_forced_off(monkeypatch):
+    monkeypatch.setenv("SEALOS_THINK", "off")
+    calls = capture(monkeypatch)
+    generate([], think=True)
     assert calls[0]["think"] is False
-    assert load_settings(environ={}).think is False
+
+
+@pytest.mark.parametrize("value, mode", [("auto", "auto"), ("on", "on"), ("true", "on"), ("off", "off"), ("0", "off")])
+def test_think_setting_values(value, mode):
+    assert load_settings(environ={"SEALOS_THINK": value}).think_mode == mode
+
+
+def test_invalid_think_setting():
+    from core.config import ConfigurationError
+    with pytest.raises(ConfigurationError, match="SEALOS_THINK"):
+        load_settings(environ={"SEALOS_THINK": "sometimes"})
 
 
 def test_thinking_can_be_switched_on(monkeypatch):

@@ -1,7 +1,27 @@
+"""Choose which saved memories go into the model prompt."""
+
+import json
+
+# Memories are only saved on explicit request, so a profile usually holds a handful of facts.
+# While it stays this small, every fact is offered to the model (the prompt tells it to use only
+# what helps); beyond it, keyword matching picks the relevant ones to keep prompts short and fast.
+SMALL_MEMORY_MAX_FACTS = 40
+SMALL_MEMORY_MAX_CHARS = 2000
+
+
 def select_memory(memory: dict, message: str) -> dict:
-    """
-    Select long-term memories that are relevant to the current message.
-    """
+    """Return the memories to include in the prompt for this message."""
+    if not memory:
+        return {}
+    facts = [(key, value) for values in memory.values() if isinstance(values, dict) for key, value in values.items()]
+    size = sum(len(str(key)) + len(json.dumps(value, ensure_ascii=False, default=str)) for key, value in facts)
+    if len(facts) <= SMALL_MEMORY_MAX_FACTS and size <= SMALL_MEMORY_MAX_CHARS:
+        return {category: dict(values) for category, values in memory.items() if isinstance(values, dict) and values}
+    return _select_by_keywords(memory, message)
+
+
+def _select_by_keywords(memory: dict, message: str) -> dict:
+    """Select long-term memories whose keys or values are mentioned by the current message."""
 
     if not memory:
         return {}

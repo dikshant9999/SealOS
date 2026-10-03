@@ -53,7 +53,7 @@ def test_personal_and_ordinary_messages_stay_local(message):
 @pytest.mark.parametrize("message", PERSONAL_MESSAGES)
 def test_brain_never_sends_personal_messages_to_web_search(message):
     searched = []
-    assert spy_brain(searched).chat(message) == "Local answer."
+    assert spy_brain(searched).chat(message).startswith("Local answer.")
     assert searched == []
 
 

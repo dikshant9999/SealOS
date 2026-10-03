@@ -16,9 +16,9 @@
 # How long Ollama keeps the model loaded after a reply.
 # ollama_keep_alive = "5m"
 
-# Let thinking models (e.g. qwen3) reason silently before answering.
-# Much slower; usually only worth it for hard multi-step questions. true = on, false = off.
-# think = false
+# Let thinking models (e.g. qwen3) reason silently before answering. Several times slower.
+# "auto" = only for questions that look multi-step (plans, proofs, word problems); "on" / "off" force it.
+# think = "auto"
 
 # Model creativity, 0 to 2.
 # temperature = 0.2
