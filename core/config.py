@@ -34,6 +34,7 @@ CONFIG_FILE_KEYS = {
     "log_timings": "SEALOS_LOG_TIMINGS",
     "think": "SEALOS_THINK",
     "tools": "SEALOS_TOOLS",
+    "planning": "SEALOS_PLANNING",
 }
 
 
@@ -58,6 +59,7 @@ class Settings:
     web_search_enabled: bool = True
     think_mode: str = "auto"
     tools_mode: str = "auto"
+    planning_mode: str = "auto"
 
 
 def _validate_user_id(user_id: str, users_dir: Path) -> str:
@@ -134,7 +136,7 @@ def read_config_file(path: Path) -> dict[str, str]:
     values = {}
     for key, value in data.items():
         if isinstance(value, bool):
-            text = ("on" if value else "off") if key in {"web_search", "think", "tools"} else ("true" if value else "false")
+            text = ("on" if value else "off") if key in {"web_search", "think", "tools", "planning"} else ("true" if value else "false")
         elif isinstance(value, (int, float, str)):
             text = str(value)
         else:
@@ -217,4 +219,7 @@ def load_settings(*, base_dir: Path | None = None, environ: Mapping[str, str] | 
         # Let the model call local tools (calculator, clock, timer, stopwatch) itself.
         # "auto" offers them only when a message looks like it needs one; "on"/"off" force it.
         tools_mode=_auto_on_off(environment, "SEALOS_TOOLS"),
+        # Plan, answer and self-check hard questions before replying. Smarter but several times slower.
+        # "auto" does it only for questions that look multi-step; "on"/"off" force it.
+        planning_mode=_auto_on_off(environment, "SEALOS_PLANNING"),
     )

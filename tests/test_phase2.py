@@ -126,6 +126,7 @@ def fake_ollama(monkeypatch, *, content="Fine.", chunks=None):
 
 
 def test_brain_thinks_only_for_hard_questions(isolated_sealos, monkeypatch):
+    monkeypatch.setenv("SEALOS_PLANNING", "off")  # planning (tests/test_planning.py) makes several calls
     calls = fake_ollama(monkeypatch)
     brain = Brain(extractor=lambda _: {"memories": []})
     assert brain.respond("plan a 3 day trip to Goa").used_thinking

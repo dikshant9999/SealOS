@@ -26,7 +26,10 @@ def print_reply(brain: Brain, message: str) -> None:
         shown.append(piece)
         print(piece, end="", flush=True)
 
-    result = brain.respond(message, on_text=show)
+    def status(note: str) -> None:
+        print(f"\n({note})", flush=True)
+
+    result = brain.respond(message, on_text=show, on_status=status)
     if result.streamed:
         print()
         for note in result.notes():

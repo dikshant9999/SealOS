@@ -25,6 +25,11 @@
 # are never offered to the model. "auto" = only when a message looks like it needs a tool; "on" / "off" force it.
 # tools = "auto"
 
+# For hard questions, plan the steps, answer (using tools for calculations), then check the answer
+# before replying. Smarter, but several times slower. "auto" = only for questions that look multi-step
+# (plans, comparisons, proofs, word problems); "on" / "off" force it.
+# planning = "auto"
+
 # Model creativity, 0 to 2.
 # temperature = 0.2
 

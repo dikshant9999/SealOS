@@ -12,6 +12,7 @@ from core.config import load_settings
 from core.context_selector import select_context
 from core.memory_extractor import extract_memory
 from core.memory_selector import select_memory
+from core import planner
 from core.model_tools import MAX_CALLS_PER_ROUND, MAX_TOOL_ROUNDS, TOOL_SPECS, ToolBox, might_need_tools
 from core.prompt_builder import build_prompt
 from core.router import detect_intent, extract_search_query, math_expression, may_need_current_information, needs_deep_thinking
@@ -51,6 +52,8 @@ class ChatResult:
     used_thinking: bool = False
     outdated_note: str | None = None  # set when the answer may depend on information newer than the model
     tools_used: tuple[str, ...] = ()  # local tools the model called while answering
+    used_planning: bool = False  # the answer was planned, drafted and self-checked
+    revised: bool = False  # the self-check corrected the draft
 
     def notes(self) -> list[str]:
         """Short notes a plain-text interface should show after the answer."""
@@ -86,6 +89,7 @@ class Brain:
         self.timers = timers or TimerManager()
         self.toolbox = ToolBox(self.clock, self.stopwatch, self.timers)
         self.tools_mode = settings.tools_mode
+        self.planning_mode = settings.planning_mode
         self.log_timings = settings.log_timings
         self.web_search_enabled = settings.web_search_enabled
 
@@ -219,11 +223,40 @@ class Brain:
         said.append(self._generate(messages, think, on_text))
         return " ".join(said)
 
-    def respond(self, message: str, on_text=None) -> ChatResult:
+    def _plan_first(self, intent: str, message: str) -> bool:
+        if intent != "llm" or self.planning_mode == "off":
+            return False
+        return self.planning_mode == "on" or needs_deep_thinking(message)
+
+    def _deliberate(self, prompt: list[dict], message: str, on_text, tools_used: list[str]) -> tuple[str, bool]:
+        """Plan, draft (with tools) and self-check an answer; only the checked answer reaches on_text."""
+        try:
+            plan = self._timed("plan", lambda: self._generate(planner.plan_prompt(prompt), False, None))
+        except LLMError as error:
+            logger.warning("Planning step failed (%s); answering without a plan.", type(error).__name__)
+            plan = None
+        draft_messages = planner.draft_prompt(prompt, plan)
+        if self._tools_available():
+            draft = self._timed("draft", lambda: self._generate_with_tools(draft_messages, True, None, tools_used))
+        else:
+            draft = self._timed("draft", lambda: self._generate(draft_messages, True, None))
+        try:
+            review = self._timed("review", lambda: self._generate(planner.review_prompt(prompt, message, draft), True, None))
+        except LLMError as error:
+            logger.warning("Self-check failed (%s); keeping the draft.", type(error).__name__)
+            review = ""
+        answer, revised = planner.reviewed_answer(draft, review)
+        logger.info("Planned answer: plan_chars=%d tools=%d revised=%s", len(plan or ""), len(tools_used), revised)
+        if on_text is not None:
+            on_text(answer)
+        return answer, revised
+
+    def respond(self, message: str, on_text=None, on_status=None) -> ChatResult:
         """Handle one user message and describe what happened.
 
         If ``on_text`` is given, model answers are delivered to it piece by piece as they are generated
         (result.streamed is then True); tool answers and error messages are only returned in the result.
+        ``on_status`` receives a short note before slow work starts (e.g. planning a hard question).
         """
         message = normalise_message(message)
         if not message:
@@ -271,9 +304,19 @@ class Brain:
             web_context = None
         prompt = self._timed("prompt_build", lambda: build_prompt(relevant_memory, select_context(history, message), message, web_context))
         think = needs_deep_thinking(message)
-        delivered, tools_used = [], []
+        delivered, tools_used, revised = [], [], []
         stream_to = None if on_text is None else (lambda piece: (delivered.append(piece), on_text(piece)))
-        if self._offer_tools(intent, message):
+        planned = self._plan_first(intent, message)
+        if planned:
+            if on_status is not None:
+                on_status("Working this out step by step and checking it. This takes longer.")
+            think = True
+
+            def generate_reply():
+                answer, was_revised = self._deliberate(prompt, message, stream_to, tools_used)
+                revised.append(was_revised)
+                return answer
+        elif self._offer_tools(intent, message):
             generate_reply = lambda: self._generate_with_tools(prompt, think, stream_to, tools_used)
         else:
             generate_reply = lambda: self._generate(prompt, think, stream_to)
@@ -283,10 +326,10 @@ class Brain:
             # The failure reply is not a real assistant turn, so this exchange is not added to history.
             logger.warning("LLM generation failed (%s): %s; exchange not saved to history.", type(error).__name__, error)
             return ChatResult(error.user_message, intent, used_web=web_context is not None, error=type(error).__name__,
-                              streamed=False, used_thinking=think, tools_used=tuple(tools_used))
+                              streamed=False, used_thinking=think, tools_used=tuple(tools_used), used_planning=planned)
         outdated = None
         if intent == "llm" and may_need_current_information(message):
             outdated = OUTDATED_NOTE_WEB if self.web_search_enabled else OUTDATED_NOTE_NO_WEB
         return self._record_exchange(message, reply, history, history_available, intent=intent, used_web=web_context is not None,
                                      streamed=bool(delivered), used_thinking=think, outdated_note=outdated,
-                                     tools_used=tuple(tools_used))
+                                     tools_used=tuple(tools_used), used_planning=planned, revised=any(revised))
