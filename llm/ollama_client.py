@@ -1,11 +1,12 @@
 """Configurable Ollama boundary: timeouts, classified failures, startup health, and telemetry."""
 
+import json
 import logging
 import os
 import re
 from dataclasses import dataclass
 from time import perf_counter
-from typing import Any, Iterator
+from typing import Any, Iterator, Mapping
 
 import httpx  # Installed with (and used by) the ollama package; needed to classify transport failures.
 import ollama
@@ -116,7 +117,13 @@ def _thinking_unsupported(error: BaseException) -> bool:
     return ("think" in message and "support" in message) or (isinstance(error, TypeError) and "think" in message)
 
 
-def _call_model(settings: Settings, selected_model: str, messages: list[dict], *, think: bool, stream: bool = False) -> Any:
+def _tools_unsupported(error: BaseException) -> bool:
+    message = str(error).lower()
+    return "tools" in message and "support" in message
+
+
+def _call_model(settings: Settings, selected_model: str, messages: list[dict], *, think: bool, stream: bool = False,
+                tools: list[dict] | None = None) -> Any:
     request = dict(
         model=selected_model,
         messages=messages,
@@ -126,15 +133,22 @@ def _call_model(settings: Settings, selected_model: str, messages: list[dict], *
     )
     if stream:
         request["stream"] = True
-    try:
-        return chat(**request)
-    except Exception as error:
-        # Older Ollama versions or non-thinking models may reject the think option; retry once without it.
-        if not _thinking_unsupported(error):
-            raise
-        logger.info("Model %s does not accept the think option; retrying without it.", selected_model)
-        request.pop("think")
-        return chat(**request)
+    if tools:
+        request["tools"] = tools
+    for _attempt in range(3):
+        try:
+            return chat(**request)
+        except Exception as error:
+            # Older Ollama versions or some models reject the think or tools options; retry without them.
+            if "think" in request and _thinking_unsupported(error):
+                logger.info("Model %s does not accept the think option; retrying without it.", selected_model)
+                request.pop("think")
+            elif "tools" in request and _tools_unsupported(error):
+                logger.info("Model %s does not support tool calling; answering without tools.", selected_model)
+                request.pop("tools")
+            else:
+                raise
+    return chat(**request)
 
 
 def _resolve_think(settings: Settings, think: bool | None) -> bool:
@@ -226,9 +240,27 @@ class _InlineThinkFilter:
         return out
 
 
-def generate_stream(messages: list[dict], *, model: str | None = None, think: bool | None = None) -> Iterator[str]:
+def _tool_call(call: Any) -> tuple[str, Any] | None:
+    function = _field(call, "function")
+    name = _field(function, "name") if function is not None else None
+    if not isinstance(name, str) or not name:
+        return None
+    arguments = _field(function, "arguments")
+    if isinstance(arguments, str):  # some model templates return the arguments as JSON text
+        try:
+            arguments = json.loads(arguments) if arguments.strip() else {}
+        except ValueError:
+            arguments = None
+    # Arguments are sent back to Ollama with the conversation, which requires an object.
+    return name, dict(arguments) if isinstance(arguments, Mapping) else {}
+
+
+def generate_stream(messages: list[dict], *, model: str | None = None, think: bool | None = None,
+                    tools: list[dict] | None = None, tool_calls: list | None = None) -> Iterator[str]:
     """Yield the response text in pieces as Ollama produces it.
 
+    With ``tools``, any tool calls the model makes are appended to ``tool_calls`` as (name, arguments) pairs;
+    a reply that is only tool calls is valid and yields no text.
     Raises the same classified LLM errors as generate(), either before the first piece or mid-stream.
     """
     settings = load_settings()
@@ -238,14 +270,22 @@ def generate_stream(messages: list[dict], *, model: str | None = None, think: bo
     first_token_ms, produced, thinking_chars, final = None, False, 0, None
     chunk_count, raw_chars = 0, 0
     hide_inline = _InlineThinkFilter()
+    requested_tools = False
     try:
-        for chunk in _call_model(settings, selected_model, messages, think=use_think, stream=True):
+        for chunk in _call_model(settings, selected_model, messages, think=use_think, stream=True, tools=tools):
             final = chunk
             chunk_count += 1
             message = _field(chunk, "message")
             thinking = _field(message, "thinking") if message is not None else None
             if isinstance(thinking, str):
                 thinking_chars += len(thinking)
+            calls = _field(message, "tool_calls") if message is not None else None
+            if tools and calls:
+                for call in calls:
+                    parsed = _tool_call(call)
+                    if parsed is not None and tool_calls is not None:
+                        tool_calls.append(parsed)
+                        requested_tools = True
             piece = _field(message, "content") if message is not None else None
             if not isinstance(piece, str) or not piece:
                 continue
@@ -266,7 +306,7 @@ def generate_stream(messages: list[dict], *, model: str | None = None, think: bo
         classified = classify_error(error, model=selected_model)
         logger.warning("Ollama streaming failed: %s (%s: %s)", classified, type(error).__name__, error)
         raise classified from error
-    if not produced:
+    if not produced and not requested_tools:
         # Nothing has been shown yet, so one complete (non-streamed) retry is safe and invisible to the user.
         logger.warning(
             "Ollama stream produced no visible answer (model=%s think=%s chunks=%d content_chars=%d thinking_chars=%d "

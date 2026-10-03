@@ -12,6 +12,7 @@ SealOS is a local-first, privacy-first personal AI assistant. The long-term goal
 - **Thinks harder only when needed:** multi-step questions (plans, comparisons, word problems, "step by step") use the model's slower thinking mode; everyday questions stay fast.
 - **Honest about outdated knowledge:** for questions like "who is the president of…", Seal adds a note that things may have changed and offers to look it up.
 - **Built-in tools that never guess:** calculator (safe — it cannot run code; understands "what's 5 plus 3", "15% of 80", "add 12 and 30"), date and time, stopwatch, countdown timer ("remind me in 10 minutes"). It says plainly that it can't set alarms for a clock time yet.
+- **The model can use the tools itself** for requests the built-in rules miss, like "split 1,240 three ways and add a 10% tip" or "set a timer for the length of a football half". It only gets the local tools above, never web search or memory, and its answers use the tools' exact results.
 - **Web search only when you ask** ("search for…", "look up…", "latest news on…", "what's the weather in…"). Only the search words are sent, results are treated as untrusted, and web search can be switched off.
 - **Memory only when you ask:** say "remember that my favourite game is chess". Each memory records when it was saved and which message it came from.
 - **Conversation history** saved per profile. Older messages are moved to monthly archive files, never deleted.
@@ -70,6 +71,7 @@ timezone = "Asia/Kolkata"
 | `SEALOS_OLLAMA_HEALTH_TIMEOUT_SECONDS` | `ollama_health_timeout_seconds` | `5` | Maximum wait for the startup check |
 | `SEALOS_OLLAMA_KEEP_ALIVE` | `ollama_keep_alive` | `5m` | How long Ollama keeps the model loaded |
 | `SEALOS_THINK` | `think` | `auto` | Let thinking models (qwen3) reason before answering: `auto` only for multi-step questions, or `on` / `off`. Thinking is several times slower |
+| `SEALOS_TOOLS` | `tools` | `auto` | Let the model call the local tools itself: `auto` only when a message looks like it needs one, or `on` / `off` |
 | `SEALOS_TEMPERATURE` | `temperature` | `0.2` | Model creativity (0–2) |
 | `SEALOS_WEB_SEARCH` | `web_search` | `on` | `off` / `false` disables all internet search |
 | `SEALOS_TIMEZONE` | `timezone` | system time | IANA timezone, e.g. `Asia/Kolkata` |

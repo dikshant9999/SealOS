@@ -33,6 +33,7 @@ CONFIG_FILE_KEYS = {
     "history_limit": "SEALOS_HISTORY_LIMIT",
     "log_timings": "SEALOS_LOG_TIMINGS",
     "think": "SEALOS_THINK",
+    "tools": "SEALOS_TOOLS",
 }
 
 
@@ -56,6 +57,7 @@ class Settings:
     ollama_host: str | None = None
     web_search_enabled: bool = True
     think_mode: str = "auto"
+    tools_mode: str = "auto"
 
 
 def _validate_user_id(user_id: str, users_dir: Path) -> str:
@@ -132,7 +134,7 @@ def read_config_file(path: Path) -> dict[str, str]:
     values = {}
     for key, value in data.items():
         if isinstance(value, bool):
-            text = ("on" if value else "off") if key in {"web_search", "think"} else ("true" if value else "false")
+            text = ("on" if value else "off") if key in {"web_search", "think", "tools"} else ("true" if value else "false")
         elif isinstance(value, (int, float, str)):
             text = str(value)
         else:
@@ -143,15 +145,19 @@ def read_config_file(path: Path) -> dict[str, str]:
     return values
 
 
-def _think_mode(environment: Mapping[str, str]) -> str:
-    value = environment.get("SEALOS_THINK", "").strip().lower()
+def _auto_on_off(environment: Mapping[str, str], name: str) -> str:
+    value = environment.get(name, "").strip().lower()
     if value in {"", "auto"}:
         return "auto"
     if value in {"on", "true", "1", "yes"}:
         return "on"
     if value in {"off", "false", "0", "no"}:
         return "off"
-    raise ConfigurationError("SEALOS_THINK must be 'auto', 'on' or 'off'.")
+    raise ConfigurationError(f"{name} must be 'auto', 'on' or 'off'.")
+
+
+def _think_mode(environment: Mapping[str, str]) -> str:
+    return _auto_on_off(environment, "SEALOS_THINK")
 
 
 def load_settings(*, base_dir: Path | None = None, environ: Mapping[str, str] | None = None) -> Settings:
@@ -208,4 +214,7 @@ def load_settings(*, base_dir: Path | None = None, environ: Mapping[str, str] | 
         # Thinking models (e.g. qwen3) reason silently before answering, which is several times slower.
         # "auto" thinks only for questions that look multi-step; "on"/"off" force it.
         think_mode=_think_mode(environment),
+        # Let the model call local tools (calculator, clock, timer, stopwatch) itself.
+        # "auto" offers them only when a message looks like it needs one; "on"/"off" force it.
+        tools_mode=_auto_on_off(environment, "SEALOS_TOOLS"),
     )

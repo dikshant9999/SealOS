@@ -20,6 +20,11 @@
 # "auto" = only for questions that look multi-step (plans, proofs, word problems); "on" / "off" force it.
 # think = "auto"
 
+# Let the model call local tools itself (calculator, clock, timer, stopwatch) for requests the
+# built-in rules don't recognise, e.g. "split 1,240 three ways and add a 10% tip". Web search and memory
+# are never offered to the model. "auto" = only when a message looks like it needs a tool; "on" / "off" force it.
+# tools = "auto"
+
 # Model creativity, 0 to 2.
 # temperature = 0.2
 

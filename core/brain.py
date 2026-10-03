@@ -12,6 +12,7 @@ from core.config import load_settings
 from core.context_selector import select_context
 from core.memory_extractor import extract_memory
 from core.memory_selector import select_memory
+from core.model_tools import MAX_CALLS_PER_ROUND, MAX_TOOL_ROUNDS, TOOL_SPECS, ToolBox, might_need_tools
 from core.prompt_builder import build_prompt
 from core.router import detect_intent, extract_search_query, math_expression, may_need_current_information, needs_deep_thinking
 from core.web_context import build_web_context
@@ -49,6 +50,7 @@ class ChatResult:
     streamed: bool = False  # the text was already delivered piece by piece through on_text
     used_thinking: bool = False
     outdated_note: str | None = None  # set when the answer may depend on information newer than the model
+    tools_used: tuple[str, ...] = ()  # local tools the model called while answering
 
     def notes(self) -> list[str]:
         """Short notes a plain-text interface should show after the answer."""
@@ -65,11 +67,13 @@ class Brain:
     def __init__(self, *, generator=generate, extractor=extract_memory, history_loader=load_history,
                  history_saver=save_history, memory_loader=load_memory, memory_saver=save_extracted_memories,
                  searcher=web_search, clock: SystemClock | None = None, stopwatch: Stopwatch | None = None,
-                 timers: TimerManager | None = None, streamer=None):
+                 timers: TimerManager | None = None, streamer=None, tool_streamer=None):
         self.generator = generator
         # Streaming uses the real Ollama stream only with the real generator; injected generators are
         # replayed as a single piece so tests and alternative backends behave the same way.
         self.streamer = streamer if streamer is not None else (generate_stream if generator is generate else None)
+        # Tool calling needs a backend that reports tool calls, so it is likewise only on by default for real Ollama.
+        self.tool_streamer = tool_streamer if tool_streamer is not None else (generate_stream if generator is generate else None)
         self.extractor = extractor
         self.history_loader = history_loader
         self.history_saver = history_saver
@@ -80,6 +84,8 @@ class Brain:
         self.clock = clock or SystemClock(settings.timezone)
         self.stopwatch = stopwatch or Stopwatch()
         self.timers = timers or TimerManager()
+        self.toolbox = ToolBox(self.clock, self.stopwatch, self.timers)
+        self.tools_mode = settings.tools_mode
         self.log_timings = settings.log_timings
         self.web_search_enabled = settings.web_search_enabled
 
@@ -175,6 +181,44 @@ class Brain:
             on_text(piece)
         return "".join(pieces).strip()
 
+    def _tools_available(self) -> bool:
+        return self.tool_streamer is not None and self.tools_mode != "off"
+
+    def _offer_tools(self, intent: str, message: str) -> bool:
+        if intent != "llm" or not self._tools_available():
+            return False
+        return self.tools_mode == "on" or might_need_tools(message)
+
+    def _generate_with_tools(self, prompt: list[dict], think: bool, on_text, tools_used: list[str]) -> str:
+        """Let the model call local tools, feed it the results, and return everything it said."""
+        messages, said = list(prompt), []
+        for _round in range(MAX_TOOL_ROUNDS):
+            calls, pieces = [], []
+            for piece in self.tool_streamer(messages, think=think, tools=TOOL_SPECS, tool_calls=calls):
+                if on_text is not None:
+                    if said and not pieces:
+                        on_text(" ")  # keep text from separate rounds apart
+                    on_text(piece)
+                pieces.append(piece)
+            text = "".join(pieces).strip()
+            if text:
+                said.append(text)
+            if not calls:
+                return " ".join(said)
+            calls = calls[:MAX_CALLS_PER_ROUND]
+            messages.append({"role": "assistant", "content": text,
+                             "tool_calls": [{"function": {"name": name, "arguments": arguments}} for name, arguments in calls]})
+            for name, arguments in calls:
+                result = self._timed(f"model_tool:{name}", lambda: self.toolbox.run(name, arguments))
+                tools_used.append(name)
+                logger.info("Model called tool %s.", name)
+                messages.append({"role": "tool", "content": result, "tool_name": name})
+        # The model kept asking for tools; make it answer with what it already has.
+        if on_text is not None and said:
+            on_text(" ")
+        said.append(self._generate(messages, think, on_text))
+        return " ".join(said)
+
     def respond(self, message: str, on_text=None) -> ChatResult:
         """Handle one user message and describe what happened.
 
@@ -187,6 +231,8 @@ class Brain:
         intent = detect_intent(message)
         if intent == "exit":
             return ChatResult("Goodbye.", intent)
+        if intent == "timer_set" and parse_duration_seconds(message) is None and self._tools_available():
+            intent = "llm"  # e.g. "a timer for a football half": the model can work out the length and set it
         try:
             tool_reply = self._timed("tool", lambda: self._run_tool(intent, message))
         except Exception:
@@ -225,17 +271,22 @@ class Brain:
             web_context = None
         prompt = self._timed("prompt_build", lambda: build_prompt(relevant_memory, select_context(history, message), message, web_context))
         think = needs_deep_thinking(message)
-        delivered = []
+        delivered, tools_used = [], []
         stream_to = None if on_text is None else (lambda piece: (delivered.append(piece), on_text(piece)))
+        if self._offer_tools(intent, message):
+            generate_reply = lambda: self._generate_with_tools(prompt, think, stream_to, tools_used)
+        else:
+            generate_reply = lambda: self._generate(prompt, think, stream_to)
         try:
-            reply = self._timed("llm_generate", lambda: self._generate(prompt, think, stream_to))
+            reply = self._timed("llm_generate", generate_reply)
         except LLMError as error:
             # The failure reply is not a real assistant turn, so this exchange is not added to history.
             logger.warning("LLM generation failed (%s): %s; exchange not saved to history.", type(error).__name__, error)
             return ChatResult(error.user_message, intent, used_web=web_context is not None, error=type(error).__name__,
-                              streamed=False, used_thinking=think)
+                              streamed=False, used_thinking=think, tools_used=tuple(tools_used))
         outdated = None
         if intent == "llm" and may_need_current_information(message):
             outdated = OUTDATED_NOTE_WEB if self.web_search_enabled else OUTDATED_NOTE_NO_WEB
         return self._record_exchange(message, reply, history, history_available, intent=intent, used_web=web_context is not None,
-                                     streamed=bool(delivered), used_thinking=think, outdated_note=outdated)
+                                     streamed=bool(delivered), used_thinking=think, outdated_note=outdated,
+                                     tools_used=tuple(tools_used))
