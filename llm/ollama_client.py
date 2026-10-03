@@ -122,12 +122,102 @@ def _tools_unsupported(error: BaseException) -> bool:
     return "tools" in message and "support" in message
 
 
+MAX_TOKENS_PLAIN = 1024  # hard backstop against endless generation, with thinking off
+MAX_TOKENS_THINKING = 4096  # and with thinking on (thinking tokens count too)
+_MIN_REPEAT, _MAX_CHUNK, _CHUNK_LOOP_COPIES, _LINE_LOOP_COPIES = 8, 300, 4, 3
+
+
+class _LoopGuard:
+    """Detects a model stuck repeating itself in streamed visible text.
+
+    ``feed`` returns (text safe to show, loop detected). Text that may still turn out to be a duplicate
+    (a partial line that is a prefix of the previous line, repeated lines, a repeated chunk) is held back
+    until it is resolved; ``finish`` releases or drops whatever is still held when the stream ends normally.
+    """
+
+    def __init__(self):
+        self.full, self.emitted, self.cut = "", 0, None
+
+    def _scan_lines(self) -> tuple[int | None, int | None]:
+        """Return (loop cut, hold_from) from line repetition."""
+        previous, run, hold, offset, first_end = None, 0, None, 0, 0
+        lines = self.full.split("\n")
+        for line in lines[:-1]:
+            start, offset = offset, offset + len(line) + 1
+            text = line.strip()
+            if not text:
+                continue
+            if len(text) >= _MIN_REPEAT and text == previous:
+                run += 1
+                if run == 2:
+                    hold = start
+                if run >= _LINE_LOOP_COPIES:
+                    return first_end, None
+            else:
+                run, hold, first_end = 1, None, offset - 1
+            previous = text
+        partial_start, partial = offset, lines[-1].strip()
+        if partial and previous and len(previous) >= _MIN_REPEAT and previous.startswith(partial):
+            hold = partial_start if hold is None else min(hold, partial_start)
+        return None, hold
+
+    def _scan_chunks(self) -> tuple[int | None, int | None]:
+        """Return (loop cut, hold_from) when the text ends in one chunk repeated back to back."""
+        text, size = self.full, len(self.full)
+        for length in range(_MIN_REPEAT, min(_MAX_CHUNK, size // 2) + 1):
+            if text[-length:] != text[-2 * length:-length]:
+                continue
+            start = size - 2 * length
+            while start > 0 and text[start - 1] == text[start - 1 + length]:
+                start -= 1
+            if (size - start) // length >= _CHUNK_LOOP_COPIES:
+                return start + length, None
+            return None, start + length
+        return None, None
+
+    def feed(self, piece: str) -> tuple[str, bool]:
+        self.full += piece
+        scans = (self._scan_lines(), self._scan_chunks())
+        for cut, _hold in scans:
+            if cut is not None:
+                self.cut = cut
+                out = self.full[self.emitted:cut].rstrip()
+                self.emitted = len(self.full)
+                return out, True
+        holds = [hold for _cut, hold in scans if hold is not None]
+        limit = min(holds) if holds else len(self.full)
+        out = self.full[self.emitted:limit] if limit > self.emitted else ""
+        self.emitted += len(out)
+        return out, False
+
+    def finish(self) -> str:
+        """Release held text at a normal end of stream, dropping a trailing partial that duplicates its line."""
+        rest = self.full[self.emitted:]
+        self.emitted = len(self.full)
+        lines = self.full.rstrip("\n").split("\n")
+        if len(lines) >= 2 and len(lines[-1].strip()) >= _MIN_REPEAT and lines[-1].strip() == lines[-2].strip() \
+                and rest.strip() == lines[-1].strip():
+            return ""
+        return rest
+
+
+def _trim_repetition(text: str, model: str) -> str:
+    """Cut a finished response at the point where it starts looping, keeping one copy."""
+    guard = _LoopGuard()
+    _, looped = guard.feed(text)
+    if not looped:
+        return text
+    logger.warning("Model %s was repeating itself in a non-streamed reply; trimmed the repeated text.", model)
+    return guard.full[:guard.cut].rstrip()
+
+
 def _call_model(settings: Settings, selected_model: str, messages: list[dict], *, think: bool, stream: bool = False,
                 tools: list[dict] | None = None) -> Any:
     request = dict(
         model=selected_model,
         messages=messages,
-        options={"temperature": settings.temperature},
+        options={"temperature": settings.temperature,
+                 "num_predict": MAX_TOKENS_THINKING if think else MAX_TOKENS_PLAIN},
         keep_alive=settings.ollama_keep_alive,
         think=think,
     )
@@ -201,6 +291,7 @@ def generate(messages: list[dict], *, model: str | None = None, think: bool | No
 
     if isinstance(content, str):
         content = _THINK_BLOCK.sub("", content, count=1)  # some model versions inline their reasoning
+        content = _trim_repetition(content, selected_model)
     if not isinstance(content, str) or not content.strip():
         raise LLMResponseError("Ollama returned an empty response.")
     _log_timings(settings, selected_model, use_think, started, response)
@@ -271,8 +362,11 @@ def generate_stream(messages: list[dict], *, model: str | None = None, think: bo
     chunk_count, raw_chars = 0, 0
     hide_inline = _InlineThinkFilter()
     requested_tools = False
+    guard, looped = _LoopGuard(), False
+    stream = None
     try:
-        for chunk in _call_model(settings, selected_model, messages, think=use_think, stream=True, tools=tools):
+        stream = _call_model(settings, selected_model, messages, think=use_think, stream=True, tools=tools)
+        for chunk in stream:
             final = chunk
             chunk_count += 1
             message = _field(chunk, "message")
@@ -292,20 +386,34 @@ def generate_stream(messages: list[dict], *, model: str | None = None, think: bo
             raw_chars += len(piece)
             visible = hide_inline.feed(piece)
             if visible:
-                if first_token_ms is None:
-                    first_token_ms = (perf_counter() - started) * 1000
-                produced = produced or bool(visible.strip())
-                yield visible
-        rest = hide_inline.flush()
-        if rest:
-            produced = produced or bool(rest.strip())
-            yield rest
+                visible, looped = guard.feed(visible)
+                if visible:
+                    if first_token_ms is None:
+                        first_token_ms = (perf_counter() - started) * 1000
+                    produced = produced or bool(visible.strip())
+                    yield visible
+                if looped:
+                    logger.warning("Model %s was repeating itself; stopped the stream after %d chunks.",
+                                   selected_model, chunk_count)
+                    break
+        if not looped:
+            rest = hide_inline.flush()
+            if rest:
+                guard.feed(rest)
+            rest = guard.finish()
+            if rest:
+                produced = produced or bool(rest.strip())
+                yield rest
     except LLMError:
         raise
     except Exception as error:  # External-library boundary: every failure is classified and re-raised.
         classified = classify_error(error, model=selected_model)
         logger.warning("Ollama streaming failed: %s (%s: %s)", classified, type(error).__name__, error)
         raise classified from error
+    finally:
+        close = getattr(stream, "close", None)  # stops Ollama generating if we quit reading early
+        if callable(close):
+            close()
     if not produced and not requested_tools:
         # Nothing has been shown yet, so one complete (non-streamed) retry is safe and invisible to the user.
         logger.warning(
