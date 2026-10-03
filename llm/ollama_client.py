@@ -2,6 +2,7 @@
 
 import logging
 import os
+import re
 from dataclasses import dataclass
 from time import perf_counter
 from typing import Any
@@ -100,18 +101,47 @@ def configured_model() -> str:
     return load_settings().model
 
 
+_THINK_BLOCK = re.compile(r"^\s*<think>.*?</think>\s*", re.DOTALL)
+
+
+def _field(response: Any, name: str) -> Any:
+    """Read a field from a dict-style or object-style (ollama>=0.4) response."""
+    if isinstance(response, dict):
+        return response.get(name)
+    return getattr(response, name, None)
+
+
+def _thinking_unsupported(error: BaseException) -> bool:
+    message = str(error).lower()
+    return ("think" in message and "support" in message) or (isinstance(error, TypeError) and "think" in message)
+
+
+def _call_model(settings: Settings, selected_model: str, messages: list[dict]) -> Any:
+    request = dict(
+        model=selected_model,
+        messages=messages,
+        options={"temperature": settings.temperature},
+        keep_alive=settings.ollama_keep_alive,
+        think=settings.think,
+    )
+    try:
+        return chat(**request)
+    except Exception as error:
+        # Older Ollama versions or non-thinking models may reject the think option; retry once without it.
+        if not _thinking_unsupported(error):
+            raise
+        logger.info("Model %s does not accept the think option; retrying without it.", selected_model)
+        request.pop("think")
+        return chat(**request)
+
+
 def generate(messages: list[dict], *, model: str | None = None) -> str:
     """Generate one response and validate the shape returned by Ollama."""
     settings = load_settings()
     selected_model = model or settings.model
     started = perf_counter()
     try:
-        response = chat(
-            model=selected_model,
-            messages=messages,
-            options={"temperature": settings.temperature},
-            keep_alive=settings.ollama_keep_alive,
-        )
+        response = _call_model(settings, selected_model, messages)
     except Exception as error:  # External-library boundary: every failure is classified and re-raised.
         classified = classify_error(error, model=selected_model)
         logger.warning("Ollama generation failed: %s (%s: %s)", classified, type(error).__name__, error)
@@ -121,18 +151,23 @@ def generate(messages: list[dict], *, model: str | None = None) -> str:
     except (KeyError, TypeError) as error:
         raise LLMResponseError("Ollama returned an invalid response.") from error
 
+    if isinstance(content, str):
+        content = _THINK_BLOCK.sub("", content, count=1)  # some model versions inline their reasoning
     if not isinstance(content, str) or not content.strip():
         raise LLMResponseError("Ollama returned an empty response.")
-    elapsed_ms = (perf_counter() - started) * 1000
-    eval_count = response.get("eval_count") if isinstance(response, dict) else None
-    eval_duration = response.get("eval_duration") if isinstance(response, dict) else None
-    tokens_per_second = (eval_count / (eval_duration / 1_000_000_000)) if isinstance(eval_count, int) and eval_duration else None
     if settings.log_timings:
+        eval_count, eval_duration = _field(response, "eval_count"), _field(response, "eval_duration")
+        load_duration, prompt_tokens = _field(response, "load_duration"), _field(response, "prompt_eval_count")
+        message = _field(response, "message")
+        thinking = _field(message, "thinking") if message is not None else None
         logger.info(
-            "ollama_generation model=%s elapsed_ms=%.1f load_ms=%s eval_tokens=%s tokens_per_second=%s",
-            selected_model, elapsed_ms,
-            round(response.get("load_duration", 0) / 1_000_000, 1) if isinstance(response, dict) else None,
-            eval_count, round(tokens_per_second, 2) if tokens_per_second else None,
+            "ollama_generation model=%s think=%s elapsed_ms=%.0f load_ms=%s prompt_tokens=%s output_tokens=%s "
+            "tokens_per_second=%s thinking_chars=%s",
+            selected_model, settings.think, (perf_counter() - started) * 1000,
+            round(load_duration / 1_000_000) if isinstance(load_duration, int) else None,
+            prompt_tokens, eval_count,
+            round(eval_count / (eval_duration / 1e9), 1) if isinstance(eval_count, int) and eval_duration else None,
+            len(thinking) if isinstance(thinking, str) else 0,
         )
     return content.strip()
 

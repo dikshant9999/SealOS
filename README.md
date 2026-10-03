@@ -67,6 +67,7 @@ timezone = "Asia/Kolkata"
 | `SEALOS_LLM_TIMEOUT_SECONDS` | `llm_timeout_seconds` | `120` | Maximum wait for a model reply |
 | `SEALOS_OLLAMA_HEALTH_TIMEOUT_SECONDS` | `ollama_health_timeout_seconds` | `5` | Maximum wait for the startup check |
 | `SEALOS_OLLAMA_KEEP_ALIVE` | `ollama_keep_alive` | `5m` | How long Ollama keeps the model loaded |
+| `SEALOS_THINK` | `think` | `off` | Let thinking models (qwen3) reason before answering. Much slower |
 | `SEALOS_TEMPERATURE` | `temperature` | `0.2` | Model creativity (0–2) |
 | `SEALOS_WEB_SEARCH` | `web_search` | `on` | `off` / `false` disables all internet search |
 | `SEALOS_TIMEZONE` | `timezone` | system time | IANA timezone, e.g. `Asia/Kolkata` |

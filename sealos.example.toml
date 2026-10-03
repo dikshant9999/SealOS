@@ -16,6 +16,10 @@
 # How long Ollama keeps the model loaded after a reply.
 # ollama_keep_alive = "5m"
 
+# Let thinking models (e.g. qwen3) reason silently before answering.
+# Much slower; usually only worth it for hard multi-step questions. true = on, false = off.
+# think = false
+
 # Model creativity, 0 to 2.
 # temperature = 0.2
 
@@ -32,5 +36,5 @@
 # Messages kept in active history; older ones move to history-archive/.
 # history_limit = 200
 
-# Log timing details to the log file.
+# Log timing details (model load time, tokens per second) to data/logs/sealos.log.
 # log_timings = false
