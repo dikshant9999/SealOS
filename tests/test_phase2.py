@@ -230,7 +230,7 @@ def test_brain_streams_and_saves_the_full_answer(isolated_sealos, monkeypatch):
     fake_ollama(monkeypatch, chunks=chunks("Hello ", "there."))
     shown = []
     result = Brain(extractor=lambda _: {"memories": []}).respond("hi", on_text=shown.append)
-    assert shown == ["Hello ", "there."] and result.streamed and result.text == "Hello there."
+    assert shown[0] == "Hello " and "".join(shown) == "Hello there." and result.streamed and result.text == "Hello there."
     assert manager.load_history()[-1] == {"role": "assistant", "content": "Hello there."}
 
 

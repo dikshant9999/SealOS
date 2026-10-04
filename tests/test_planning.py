@@ -93,7 +93,7 @@ def test_hard_questions_are_planned_drafted_and_checked(isolated_sealos, monkeyp
     assert [stage for stage, _ in calls] == ["plan", "draft", "review"]
     assert [kwargs["think"] for _, kwargs in calls] == [False, True, True]
     assert "1. Pick places" in calls[1][1]["messages"][0]["content"]
-    assert result.text == "Day 1: beaches." and shown == ["Day 1: beaches."] and result.streamed
+    assert result.text == "Day 1: beaches." and "".join(shown) == "Day 1: beaches." and result.streamed
     assert result.used_planning and not result.revised and result.used_thinking and len(status) == 1
     assert [m["content"] for m in manager.load_history()] == [HARD, "Day 1: beaches."]
 
@@ -102,7 +102,7 @@ def test_the_check_can_correct_the_draft(isolated_sealos, monkeypatch):
     fake_stages(monkeypatch, draft="Day 1: beaches. Day 2: beaches.", review="Day 1: beaches. Day 2: Old Goa churches. Day 3: Dudhsagar falls.")
     shown = []
     result = brain().respond(HARD, on_text=shown.append)
-    assert result.revised and shown == [result.text] and "Dudhsagar" in result.text
+    assert result.revised and "".join(shown) == result.text and "Dudhsagar" in result.text
     assert manager.load_history()[-1]["content"] == result.text
 
 

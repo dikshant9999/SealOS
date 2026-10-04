@@ -1,0 +1,91 @@
+"""Remove habits the model keeps despite its instructions: "$" signs the user never used, **bold** markers
+(Seal's replies are meant to be spoken), and sign-offs such as "Let me know if you need anything else!" at the
+end of a reply.
+
+Replies stream to the user piece by piece, so the cleaner works on a stream: text is passed on as soon as
+it cannot turn into something to remove. Only a sentence that starts like a sign-off is held back, and it
+is dropped only if nothing but other sign-offs follows it.
+"""
+
+import re
+
+_SIGN_OFFS = (
+    "let me know", "feel free to", "hope this helps", "i hope this helps", "hope that helps", "i hope that helps",
+    "if you have any", "if you need any", "if you need anything", "if you'd like", "if you would like",
+    "is there anything else", "anything else i can", "happy to help",
+)
+_SENTENCE_END = re.compile(r"(?<=[.!?])[\"')\]]*\s+|\n+")
+_CURRENCY_WORDS = re.compile(r"\$|\b(?:dollars?|usd|bucks)\b", re.IGNORECASE)
+_DOLLAR_BEFORE_NUMBER = re.compile(r"\$(?=\d)")
+# "**" touching a word on one side is bold markup; "2 ** 3" (power) has spaces on both sides and stays.
+_BOLD = re.compile(r"\*\*(?=\S)|(?<=\S)\*\*")
+_HELD_TAIL = re.compile(r"(?:[.!?][\"')\]]*|\*{0,2}\$|\*{1,2})?$")
+
+
+def _starts_like_sign_off(text: str) -> bool:
+    """True if this sentence start could still become a sign-off as more text arrives."""
+    start = text.lstrip().lower()
+    return any(phrase.startswith(start) or start.startswith(phrase) for phrase in _SIGN_OFFS)
+
+
+def _is_sign_off(sentence: str) -> bool:
+    start = sentence.strip().lower()
+    return any(start.startswith(phrase) for phrase in _SIGN_OFFS)
+
+
+class ReplyCleaner:
+    def __init__(self, message: str):
+        self.strip_dollars = not _CURRENCY_WORDS.search(message)
+        self._pending = ""  # text not yet passed on
+        self._held = ""  # complete sign-off sentences that may still be followed by real content
+        self._sentence_started = False  # the current sentence's start was already passed on
+        self._released_any = False
+        self._last = " "  # the last character passed on, so markup at a piece boundary is still recognised
+
+    def _out(self, text: str) -> str:
+        text = _BOLD.sub("", self._last + text)[1:]
+        if self.strip_dollars:
+            text = _DOLLAR_BEFORE_NUMBER.sub("", text)
+        if text.strip():
+            self._released_any = True
+        self._last = text[-1:] or self._last
+        return text
+
+    def feed(self, piece: str) -> str:
+        self._pending += piece
+        out = []
+        while True:
+            boundary = _SENTENCE_END.search(self._pending)
+            if boundary is None:
+                break
+            sentence, self._pending = self._pending[:boundary.end()], self._pending[boundary.end():]
+            if not self._sentence_started and _is_sign_off(sentence) and (self._released_any or any(map(str.strip, out))):
+                self._held += sentence
+            else:
+                out.append(self._held + sentence)
+                self._held = ""
+            self._sentence_started = False
+        if self._pending and (self._sentence_started or not _starts_like_sign_off(self._pending)):
+            # Keep back what the next piece may change: a "$" before a number, half of "**", or a sentence end.
+            keep = _HELD_TAIL.search(self._pending).group()
+            text, self._pending = self._pending[:len(self._pending) - len(keep)], keep
+            if text.strip() or not self._held:
+                out.append(self._held + text)
+                self._held = ""
+                self._sentence_started = self._sentence_started or bool(text.strip())
+            else:
+                self._pending = text + keep  # only spaces after a held sign-off: wait for more
+        return self._out("".join(out))
+
+    def finish(self) -> str:
+        """Release what is left at the end of the reply; trailing sign-offs are dropped."""
+        rest, held = self._pending, self._held
+        self._pending = self._held = ""
+        if not rest.strip() or (not self._sentence_started and self._released_any and _is_sign_off(rest)):
+            return self._out("")
+        return self._out(held + rest)
+
+
+def clean_reply(reply: str, message: str) -> str:
+    cleaner = ReplyCleaner(message)
+    return (cleaner.feed(reply) + cleaner.finish()).strip()

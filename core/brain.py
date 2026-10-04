@@ -14,6 +14,7 @@ from core.memory_selector import select_memory
 from core import planner
 from core.model_tools import MAX_CALLS_PER_ROUND, MAX_TOOL_ROUNDS, ToolBox, might_need_tools
 from core.prompt_builder import build_prompt, detect_reply_style
+from core.reply_cleanup import ReplyCleaner, clean_reply
 from core.router import detect_intent, extract_search_query, math_expression, may_need_current_information, needs_deep_thinking
 from core.tool_registry import ToolInputError
 from core.web_context import build_web_context
@@ -333,7 +334,14 @@ class Brain:
                                                                      self.reply_language))
         think = needs_deep_thinking(message)
         delivered, tools_used, revised = [], [], []
-        stream_to = None if on_text is None else (lambda piece: (delivered.append(piece), on_text(piece)))
+        cleaner = ReplyCleaner(message)
+
+        def show(text: str) -> None:
+            if text:
+                delivered.append(text)
+                on_text(text)
+
+        stream_to = None if on_text is None else (lambda piece: show(cleaner.feed(piece)))
         planned = self._plan_first(intent, message)
         if planned:
             if on_status is not None:
@@ -361,6 +369,9 @@ class Brain:
             logger.warning("LLM generation failed (%s): %s; exchange not saved to history.", type(error).__name__, error)
             return ChatResult(error.user_message, intent, used_web=web_context is not None, error=type(error).__name__,
                               streamed=False, used_thinking=think, tools_used=tuple(tools_used), used_planning=planned)
+        if on_text is not None:
+            show(cleaner.finish())
+        reply = clean_reply(reply, message)
         outdated = None
         if intent == "llm" and may_need_current_information(message):
             outdated = OUTDATED_NOTE_WEB if self.web_search_enabled else OUTDATED_NOTE_NO_WEB

@@ -100,7 +100,7 @@ def test_hinglish_maths_is_drafted_by_the_main_model_with_thinking_then_reworded
     result = brain().respond("1240 ko 3 logon mein baanto aur 10% tip jodo", on_text=seen.append)
     assert [model for model, _ in calls] == ["qwen3:8b", "llama3.1:8b"]
     assert calls[0][1] is True
-    assert result.text == "Har ek ko 454.67 milega." and seen == ["Har ek ko 454.67 milega."]
+    assert result.text == "Har ek ko 454.67 milega." and "".join(seen) == "Har ek ko 454.67 milega."
 
 
 def test_a_rewrite_that_changes_a_number_is_dropped(isolated_sealos, monkeypatch):
