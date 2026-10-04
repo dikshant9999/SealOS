@@ -167,13 +167,13 @@ Folders such as `voice/`, `vision/`, `speaker/`, `automation/`, `api/`, `desktop
 4. Memory 2.0 (inspect, explain and forget memories)
 5. Situational context
 6. Proactive assistance
-7. Voice (wake word, speech in/out)
-8. Physical hardware (speaker, microphones, camera with privacy shutter)
-9. Vision
-10. Automation
-11. Intelligent internet use
-12. Possibly a specialised Seal model
-13. Reliability and security
+7. Reliability and security (proving a request is really you: phone fingerprint, voice checks, safe remote commands), before Seal gets control of anything physical
+8. Voice (wake word, speech in/out)
+9. Physical hardware (speaker, microphones, camera with privacy shutter)
+10. Vision (for example reading a handwritten note shown to the camera)
+11. Automation (fan, TV, speaker and laptop over Wi-Fi/Bluetooth, laptop power-on, email, messages and phone calls on your behalf, all with your permission)
+12. Intelligent internet use
+13. Possibly a specialised Seal model
 14. User experience
 
 ## Current limitations
