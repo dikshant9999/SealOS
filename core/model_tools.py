@@ -1,116 +1,96 @@
-"""Local tools the model may call itself, for requests the deterministic router does not recognise.
+"""Seal's built-in tools, and which of them the model may call itself.
 
 Only local, low-risk tools are offered. Web search and memory stay behind explicit user commands
 ("look up ...", "remember that ...") so the model can never send personal data out or save facts on its own.
 """
 
-import json
-import logging
-import math
 import re
+from typing import Callable
 
 from commands.calculator import calculate
 from commands.time_tools import SystemClock, Stopwatch, TimerManager, format_duration
+from core.tool_registry import Tool, ToolInputError, ToolRegistry
 
-logger = logging.getLogger(__name__)
 MAX_TOOL_ROUNDS = 3
 MAX_CALLS_PER_ROUND = 5
 MAX_TIMER_SECONDS = 24 * 3600
 
 
-def _function(name: str, description: str, properties: dict | None = None, required: tuple[str, ...] = ()) -> dict:
-    return {"type": "function", "function": {
-        "name": name, "description": description,
-        "parameters": {"type": "object", "properties": properties or {}, "required": list(required)},
-    }}
+class ToolBox(ToolRegistry):
+    """Seal's built-in tools: calculator, clock, countdown timer, stopwatch and (user command only) web search.
 
+    The replies are written for the user; the model reads the same text as the tool result.
+    """
 
-TOOL_SPECS = [
-    _function("calculate", "Exactly evaluate an arithmetic expression. Use it for every calculation instead of doing maths yourself. "
-              "Supports + - * / % ** and parentheses, e.g. '1240 / 3 * 1.1'.",
-              {"expression": {"type": "string", "description": "Arithmetic expression using numbers only."}}, ("expression",)),
-    _function("current_time", "The current local time and date."),
-    _function("current_date", "Today's local date and weekday."),
-    _function("start_timer", "Start (or replace) the single countdown timer.",
-              {"seconds": {"type": "number", "description": "Timer length in seconds, e.g. 300 for 5 minutes."}}, ("seconds",)),
-    _function("timer_status", "How much time is left on the countdown timer."),
-    _function("cancel_timer", "Cancel the countdown timer."),
-    _function("stopwatch", "Control the stopwatch.",
-              {"action": {"type": "string", "enum": ["start", "stop", "elapsed", "reset"]}}, ("action",)),
-]
-TOOL_NAMES = frozenset(spec["function"]["name"] for spec in TOOL_SPECS)
+    def __init__(self, clock: SystemClock, stopwatch: Stopwatch, timers: TimerManager, searcher: Callable[[str], list] | None = None):
+        super().__init__()
+        self.clock, self.stopwatch, self.timers, self.searcher = clock, stopwatch, timers, searcher
+        self.register(Tool("calculate", "Exactly evaluate an arithmetic expression. Use it for every calculation instead of doing "
+                           "maths yourself. Supports + - * / % ** and parentheses, e.g. '1240 / 3 * 1.1'.", self._calculate,
+                           {"expression": {"type": "string", "description": "Arithmetic expression using numbers only."}},
+                           ("expression",)))
+        self.register(Tool("current_time", "The current local time and date.", lambda _: self.clock.time_response()))
+        self.register(Tool("current_date", "Today's local date and weekday.", lambda _: self.clock.date_response()))
+        self.register(Tool("start_timer", "Start (or replace) the single countdown timer.", self._start_timer,
+                           {"seconds": {"type": "number", "description": "Timer length in seconds, e.g. 300 for 5 minutes."}},
+                           ("seconds",)))
+        self.register(Tool("timer_status", "How much time is left on the countdown timer.", self._timer_status))
+        self.register(Tool("cancel_timer", "Cancel the countdown timer.",
+                           lambda _: "Timer cancelled." if self.timers.cancel() else "There isn't an active timer to cancel."))
+        self.register(Tool("stopwatch", "Control the stopwatch.", self._stopwatch,
+                           {"action": {"type": "string", "enum": ["start", "stop", "elapsed", "reset"]}}, ("action",)))
+        # Sends the query to the internet, so it runs only when the user says "look up ..." and is never offered to the model.
+        self.register(Tool("web_search", "Search the web.", self._web_search,
+                           {"query": {"type": "string"}}, ("query",), offered_to_model=False))
 
-
-class ToolBox:
-    """Run model-requested tools with validated arguments; every outcome is a short text result."""
-
-    def __init__(self, clock: SystemClock, stopwatch: Stopwatch, timers: TimerManager):
-        self.clock, self.stopwatch, self.timers = clock, stopwatch, timers
-
+    # The model-facing name for running a tool it asked for.
     def run(self, name: str, arguments: object) -> str:
-        if isinstance(arguments, str):
-            try:
-                arguments = json.loads(arguments) if arguments.strip() else {}
-            except ValueError:
-                return "Error: arguments were not valid JSON."
-        if not isinstance(arguments, dict):
-            return "Error: arguments must be an object."
-        if name not in TOOL_NAMES:
-            return f"Error: there is no tool called {str(name)[:40]!r}."
-        try:
-            return getattr(self, f"_{name}")(arguments)
-        except Exception:  # A tool failure becomes a result the model can explain, never a crash.
-            logger.warning("Model tool %s failed.", name, exc_info=True)
-            return "Error: the tool failed."
+        return self.run_for_model(name, arguments)
 
     def _calculate(self, arguments: dict) -> str:
-        expression = arguments.get("expression")
-        if not isinstance(expression, str) or not expression.strip():
-            return "Error: an expression is required."
-        result = calculate(expression.replace(",", "").replace("×", "*").replace("÷", "/"))
-        return result if result != "I couldn't calculate that." else "Error: that expression could not be calculated."
-
-    def _current_time(self, _arguments: dict) -> str:
-        return self.clock.time_response()
-
-    def _current_date(self, _arguments: dict) -> str:
-        return self.clock.date_response()
+        result = calculate(arguments["expression"].replace(",", "").replace("×", "*").replace("÷", "/"))
+        if result == "I couldn't calculate that.":
+            raise ToolInputError("that expression could not be calculated.", user_message=result)
+        return result
 
     def _start_timer(self, arguments: dict) -> str:
-        seconds = arguments.get("seconds")
-        if isinstance(seconds, str):
-            try:
-                seconds = float(seconds)
-            except ValueError:
-                seconds = None
-        if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not math.isfinite(seconds):
-            return "Error: seconds must be a number."
+        seconds = arguments["seconds"]
         if not 1 <= seconds <= MAX_TIMER_SECONDS:
-            return "Error: timers must be between 1 second and 24 hours."
+            raise ToolInputError("timers must be between 1 second and 24 hours.",
+                                 user_message="Timers can be between 1 second and 24 hours.")
         self.timers.set(float(seconds))
-        return f"Timer started for {format_duration(seconds)}."
+        return f"Timer started for {format_duration(seconds)}. I can report its status when you ask."
 
     def _timer_status(self, _arguments: dict) -> str:
         status = self.timers.status()
         if status is None:
-            return "There is no active timer."
+            return "There isn't an active timer."
         return "The timer has finished." if status.expired else f"{format_duration(status.remaining_seconds)} remain on the timer."
 
-    def _cancel_timer(self, _arguments: dict) -> str:
-        return "Timer cancelled." if self.timers.cancel() else "There was no active timer."
-
     def _stopwatch(self, arguments: dict) -> str:
-        action = arguments.get("action")
+        action = arguments["action"]
         if action == "start":
             return "Stopwatch started." if self.stopwatch.start() else "The stopwatch is already running."
         if action == "stop":
-            return f"Stopwatch stopped at {format_duration(self.stopwatch.stop())}." if self.stopwatch.running else "The stopwatch is not running."
+            if not self.stopwatch.running:
+                return "There isn't a running stopwatch to stop."
+            return f"Stopwatch stopped at {format_duration(self.stopwatch.stop())}."
         if action == "elapsed":
+            if not self.stopwatch.running and self.stopwatch.elapsed_seconds() == 0:
+                return "There isn't a running stopwatch yet."
             return f"{format_duration(self.stopwatch.elapsed_seconds())} have passed."
-        if action == "reset":
-            self.stopwatch.reset()
-            return "Stopwatch reset."
-        return "Error: action must be start, stop, elapsed or reset."
+        self.stopwatch.reset()
+        return "Stopwatch reset."
+
+    def _web_search(self, arguments: dict) -> list:
+        if self.searcher is None:
+            raise ToolInputError("web search is not available.")
+        return self.searcher(arguments["query"])
+
+
+_SPEC_SOURCE = ToolBox(SystemClock(), Stopwatch(), TimerManager())
+TOOL_SPECS = _SPEC_SOURCE.model_specs()
+TOOL_NAMES = _SPEC_SOURCE.names(model_only=True)
 
 
 # Offering tools makes the model's first reply slower to start, so in "auto" mode they are offered only

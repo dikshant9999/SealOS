@@ -33,7 +33,7 @@ def test_only_local_tools_are_offered():
 @pytest.mark.parametrize("arguments, expected", [
     ({"expression": "1240 / 3 * 1.1"}, str(1240 / 3 * 1.1)), ({"expression": "1,000 + 250"}, "1250"),
     ('{"expression": "6 × 7"}', "42"), ({"expression": "__import__('os')"}, "Error: that expression could not be calculated."),
-    ({"expression": ""}, "Error: an expression is required."), ({}, "Error: an expression is required."),
+    ({"expression": ""}, "Error: expression is required."), ({}, "Error: expression is required."),
     ("not json", "Error: arguments were not valid JSON."), (["2+2"], "Error: arguments must be an object."),
 ])
 def test_calculate(arguments, expected):
@@ -49,13 +49,13 @@ def test_unknown_tools_are_refused():
 
 def test_timer_tools():
     tools, tick = toolbox()
-    assert tools.run("timer_status", {}) == "There is no active timer."
-    assert tools.run("start_timer", {"seconds": 300}) == "Timer started for 5 minutes."
+    assert tools.run("timer_status", {}) == "There isn't an active timer."
+    assert tools.run("start_timer", {"seconds": 300}).startswith("Timer started for 5 minutes.")
     tick.now = 60
     assert tools.run("timer_status", {}) == "4 minutes remain on the timer."
     assert tools.run("cancel_timer", {}) == "Timer cancelled."
-    assert tools.run("cancel_timer", {}) == "There was no active timer."
-    assert tools.run("start_timer", {"seconds": "90"}) == "Timer started for 1 minute, 30 seconds."
+    assert tools.run("cancel_timer", {}) == "There isn't an active timer to cancel."
+    assert tools.run("start_timer", {"seconds": "90"}).startswith("Timer started for 1 minute, 30 seconds.")
 
 
 @pytest.mark.parametrize("seconds", [0, -5, 10 ** 9, True, "soon", None, float("nan")])
@@ -66,7 +66,7 @@ def test_bad_timer_lengths_are_refused(seconds):
 
 def test_stopwatch_tool():
     tools, tick = toolbox()
-    assert tools.run("stopwatch", {"action": "stop"}) == "The stopwatch is not running."
+    assert tools.run("stopwatch", {"action": "stop"}) == "There isn't a running stopwatch to stop."
     assert tools.run("stopwatch", {"action": "start"}) == "Stopwatch started."
     tick.now = 75
     assert tools.run("stopwatch", {"action": "elapsed"}) == "1 minute, 15 seconds have passed."

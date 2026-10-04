@@ -143,6 +143,7 @@ In PowerShell, use `$env:SEALOS_LIVE_OLLAMA="1"` and `Remove-Item Env:SEALOS_LIV
 | `core/router.py` | Decides between a tool, web search, remember, or the model |
 | `core/config.py` | Validated settings (environment variables and `sealos.toml`) |
 | `core/logging_setup.py` | Log file setup |
+| `core/tool_registry.py`, `core/model_tools.py` | One registry for every tool, and Seal's built-in tools. To add a tool, register a `Tool` in `ToolBox`; set `offered_to_model=False` if only a user command may run it |
 | `core/prompt_builder.py` | Builds the model prompt (memories and web results as data) |
 | `core/memory_extractor.py`, `core/memory_selector.py` | Extract facts from "remember…" requests; pick relevant memories |
 | `llm/ollama_client.py` | Ollama connection, timeouts, error types, startup health check |
@@ -155,8 +156,8 @@ Folders such as `voice/`, `vision/`, `speaker/`, `automation/`, `api/`, `desktop
 ## Roadmap
 
 1. **Foundation** ✓ complete
-2. **Brain / reasoning** ← in progress
-3. Tool system
+2. **Brain / reasoning** ✓ complete
+3. **Tool system** ← in progress
 4. Memory 2.0 (inspect, explain and forget memories)
 5. Situational context
 6. Proactive assistance

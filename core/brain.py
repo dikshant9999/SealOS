@@ -5,17 +5,17 @@ from dataclasses import dataclass
 from time import perf_counter
 from typing import Callable
 
-from commands.calculator import calculate
-from commands.time_tools import SystemClock, TimerManager, Stopwatch, format_duration, parse_duration_seconds
+from commands.time_tools import SystemClock, TimerManager, Stopwatch, parse_duration_seconds
 from commands.web_search import WebSearchError, web_search
 from core.config import load_settings
 from core.context_selector import select_context
 from core.memory_extractor import extract_memory
 from core.memory_selector import select_memory
 from core import planner
-from core.model_tools import MAX_CALLS_PER_ROUND, MAX_TOOL_ROUNDS, TOOL_SPECS, ToolBox, might_need_tools
+from core.model_tools import MAX_CALLS_PER_ROUND, MAX_TOOL_ROUNDS, ToolBox, might_need_tools
 from core.prompt_builder import build_prompt, detect_reply_style
 from core.router import detect_intent, extract_search_query, math_expression, may_need_current_information, needs_deep_thinking
+from core.tool_registry import ToolInputError
 from core.web_context import build_web_context
 from llm.ollama_client import LLMError, generate, generate_stream
 from memory.manager import load_history, load_memory, save_extracted_memories, save_history
@@ -30,6 +30,22 @@ NOTHING_TO_REMEMBER_REPLY = "I couldn't find a clear fact to remember in that. T
 WEB_SEARCH_DISABLED_REPLY = "Web search is turned off (SEALOS_WEB_SEARCH=off), so I can't look that up."
 # Invisible characters that terminals and pipes can prepend (e.g. a UTF-8 BOM from PowerShell).
 _INVISIBLE_INPUT_CHARACTERS = dict.fromkeys(map(ord, "\ufeff\u200b\u200c\u200d\u2060"))
+
+
+# Router intents answered by one tool: intent -> (tool name, arguments, or a function building them from the message).
+# A builder returning None means the message lacks what the tool needs.
+INTENT_TOOLS = {
+    "calculator": ("calculate", lambda message: {"expression": math_expression(message) or message}),
+    "clock_date": ("current_date", {}),
+    "clock_time": ("current_time", {}),
+    "stopwatch_start": ("stopwatch", {"action": "start"}),
+    "stopwatch_elapsed": ("stopwatch", {"action": "elapsed"}),
+    "stopwatch_stop": ("stopwatch", {"action": "stop"}),
+    "stopwatch_reset": ("stopwatch", {"action": "reset"}),
+    "timer_set": ("start_timer", lambda message: None if (seconds := parse_duration_seconds(message)) is None else {"seconds": seconds}),
+    "timer_status": ("timer_status", {}),
+    "timer_cancel": ("cancel_timer", {}),
+}
 
 
 def normalise_message(text: str) -> str:
@@ -87,7 +103,7 @@ class Brain:
         self.clock = clock or SystemClock(settings.timezone)
         self.stopwatch = stopwatch or Stopwatch()
         self.timers = timers or TimerManager()
-        self.toolbox = ToolBox(self.clock, self.stopwatch, self.timers)
+        self.toolbox = ToolBox(self.clock, self.stopwatch, self.timers, searcher=lambda query: self.searcher(query))
         self.tools_mode = settings.tools_mode
         self.planning_mode = settings.planning_mode
         self.reply_language = settings.reply_language
@@ -105,43 +121,21 @@ class Brain:
                 logger.info("seal_timing stage=%s elapsed_ms=%.1f", stage, (perf_counter() - started) * 1000)
 
     def _run_tool(self, intent: str, message: str) -> str | None:
-        if intent == "calculator":
-            return calculate(math_expression(message) or message)
+        """Answer a request the router recognised without the model, through the tool registry."""
         if intent == "alarm_unsupported":
             return "I can't set alarms or reminders for a specific time yet. I can run a countdown timer, like: set a timer for 10 minutes."
         if intent == "world_time_unsupported":
-            return f"I can only tell the time where I am. {self.clock.time_response()}"
-        if intent == "clock_date":
-            return self.clock.date_response()
-        if intent == "clock_time":
-            return self.clock.time_response()
-        if intent == "stopwatch_start":
-            return "The stopwatch is already running." if not self.stopwatch.start() else "Stopwatch started."
-        if intent == "stopwatch_elapsed":
-            if not self.stopwatch.running and self.stopwatch.elapsed_seconds() == 0:
-                return "There isn't a running stopwatch yet."
-            return f"{format_duration(self.stopwatch.elapsed_seconds())} have passed."
-        if intent == "stopwatch_stop":
-            if not self.stopwatch.running:
-                return "There isn't a running stopwatch to stop."
-            return f"Stopwatch stopped at {format_duration(self.stopwatch.stop())}."
-        if intent == "stopwatch_reset":
-            self.stopwatch.reset()
-            return "Stopwatch reset."
-        if intent == "timer_set":
-            duration = parse_duration_seconds(message)
-            if duration is None:
-                return "I need a timer duration, like 10 minutes."
-            self.timers.set(duration)
-            return f"Timer started for {format_duration(duration)}. I can report its status when you ask."
-        if intent == "timer_status":
-            status = self.timers.status()
-            if status is None:
-                return "There isn't an active timer."
-            return "The timer has finished." if status.expired else f"{format_duration(status.remaining_seconds)} remain on the timer."
-        if intent == "timer_cancel":
-            return "Timer cancelled." if self.timers.cancel() else "There isn't an active timer to cancel."
-        return None
+            return f"I can only tell the time where I am. {self.toolbox.call('current_time')}"
+        if intent not in INTENT_TOOLS:
+            return None
+        name, arguments = INTENT_TOOLS[intent]
+        arguments = arguments(message) if callable(arguments) else arguments
+        if arguments is None:
+            return "I need a timer duration, like 10 minutes."
+        try:
+            return self.toolbox.call(name, arguments)
+        except ToolInputError as error:
+            return error.user_message
 
     def _remember(self, message: str, history: list[dict], history_available: bool) -> ChatResult:
         """Save facts only on an explicit request, recording the request as their source."""
@@ -205,7 +199,7 @@ class Brain:
         messages, said = list(prompt), []
         for _round in range(MAX_TOOL_ROUNDS):
             calls, pieces = [], []
-            for piece in self.tool_streamer(messages, think=think, tools=TOOL_SPECS, tool_calls=calls, **self._model_option()):
+            for piece in self.tool_streamer(messages, think=think, tools=self.toolbox.model_specs(), tool_calls=calls, **self._model_option()):
                 if on_text is not None:
                     if said and not pieces:
                         on_text(" ")  # keep text from separate rounds apart
@@ -220,7 +214,7 @@ class Brain:
             messages.append({"role": "assistant", "content": text,
                              "tool_calls": [{"function": {"name": name, "arguments": arguments}} for name, arguments in calls]})
             for name, arguments in calls:
-                result = self._timed(f"model_tool:{name}", lambda: self.toolbox.run(name, arguments))
+                result = self._timed(f"model_tool:{name}", lambda: self.toolbox.run_for_model(name, arguments))
                 tools_used.append(name)
                 logger.info("Model called tool %s.", name)
                 messages.append({"role": "tool", "content": result, "tool_name": name})
@@ -326,7 +320,7 @@ class Brain:
         relevant_memory = self._timed("memory_select", lambda: select_memory(memory, message))
         if intent == "web":
             try:
-                results = self._timed("web_search", lambda: self.searcher(extract_search_query(message)))
+                results = self._timed("web_search", lambda: self.toolbox.call("web_search", {"query": extract_search_query(message)}))
             except WebSearchError:
                 logger.warning("Web search failed.", exc_info=True)
                 return ChatResult(WEB_SEARCH_FAILED_REPLY, intent, error="WebSearchError")
