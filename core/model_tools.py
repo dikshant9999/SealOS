@@ -22,8 +22,9 @@ class ToolBox(ToolRegistry):
     The replies are written for the user; the model reads the same text as the tool result.
     """
 
-    def __init__(self, clock: SystemClock, stopwatch: Stopwatch, timers: TimerManager, searcher: Callable[[str], list] | None = None):
-        super().__init__()
+    def __init__(self, clock: SystemClock, stopwatch: Stopwatch, timers: TimerManager, searcher: Callable[[str], list] | None = None,
+                 confirm: Callable[[Tool, dict], bool] | None = None):
+        super().__init__(confirm=confirm)
         self.clock, self.stopwatch, self.timers, self.searcher = clock, stopwatch, timers, searcher
         self.register(Tool("calculate", "Exactly evaluate an arithmetic expression. Use it for every calculation instead of doing "
                            "maths yourself. Supports + - * / % ** and parentheses, e.g. '1240 / 3 * 1.1'.", self._calculate,
@@ -33,15 +34,18 @@ class ToolBox(ToolRegistry):
         self.register(Tool("current_date", "Today's local date and weekday.", lambda _: self.clock.date_response()))
         self.register(Tool("start_timer", "Start (or replace) the single countdown timer.", self._start_timer,
                            {"seconds": {"type": "number", "description": "Timer length in seconds, e.g. 300 for 5 minutes."}},
-                           ("seconds",)))
+                           ("seconds",), risk="change", action=lambda a: f"start a timer for {format_duration(a['seconds'])}"))
         self.register(Tool("timer_status", "How much time is left on the countdown timer.", self._timer_status))
         self.register(Tool("cancel_timer", "Cancel the countdown timer.",
-                           lambda _: "Timer cancelled." if self.timers.cancel() else "There isn't an active timer to cancel."))
+                           lambda _: "Timer cancelled." if self.timers.cancel() else "There isn't an active timer to cancel.",
+                           risk="change", action=lambda _: "cancel the timer"))
         self.register(Tool("stopwatch", "Control the stopwatch.", self._stopwatch,
-                           {"action": {"type": "string", "enum": ["start", "stop", "elapsed", "reset"]}}, ("action",)))
+                           {"action": {"type": "string", "enum": ["start", "stop", "elapsed", "reset"]}}, ("action",),
+                           risk="change", action=lambda a: f"{a['action']} the stopwatch" if a["action"] != "elapsed" else "check the stopwatch"))
         # Sends the query to the internet, so it runs only when the user says "look up ..." and is never offered to the model.
         self.register(Tool("web_search", "Search the web.", self._web_search,
-                           {"query": {"type": "string"}}, ("query",), offered_to_model=False))
+                           {"query": {"type": "string"}}, ("query",), offered_to_model=False,
+                           risk="external", action=lambda a: f"search the web for \"{a['query']}\""))
 
     # The model-facing name for running a tool it asked for.
     def run(self, name: str, arguments: object) -> str:

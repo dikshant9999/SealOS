@@ -4,6 +4,10 @@ A tool is declared once, with a description and the arguments it takes. The brai
 reach it by name, so adding a tool does not mean changing them. Each tool also says whether the model may
 call it on its own: only local, low-risk tools are offered to the model, while tools that send data out or
 change what Seal knows (web search, memory) run only on an explicit user command.
+
+Permissions: every tool has a policy. "allow" runs it, "block" never does, and "ask" runs it only after the
+user agrees, unless the user asked for it directly (a "look up ..." command is its own consent). The default
+policy follows how risky the tool is; the user can override it per tool in the settings.
 """
 
 import json
@@ -31,6 +35,21 @@ class UnknownToolError(KeyError):
     """No tool with that name is registered (or it is not available to the caller)."""
 
 
+class ToolNotAllowedError(Exception):
+    """The tool is blocked in the settings, or the user did not agree to run it."""
+
+    def __init__(self, message: str, user_message: str):
+        super().__init__(message)
+        self.user_message = user_message
+
+
+ALLOW, ASK, BLOCK = "allow", "ask", "block"
+POLICIES = (ALLOW, ASK, BLOCK)
+# How risky a tool is: "read" only looks something up on this computer, "change" changes something local and
+# easy to undo (a timer), "external" sends data off this computer, "sensitive" touches files, apps or accounts.
+DEFAULT_POLICY = {"read": ALLOW, "change": ALLOW, "external": ASK, "sensitive": ASK}
+
+
 @dataclass(frozen=True)
 class Tool:
     name: str
@@ -39,6 +58,11 @@ class Tool:
     parameters: dict | None = None  # JSON-schema properties: {"seconds": {"type": "number", ...}}
     required: tuple[str, ...] = ()
     offered_to_model: bool = True
+    risk: str = "read"
+    action: Callable[[dict], str] | None = None  # what running it would do, in words, for permission questions
+
+    def describe(self, arguments: dict) -> str:
+        return self.action(arguments) if self.action else f"use the {self.name} tool"
 
     def spec(self) -> dict:
         """The tool as Ollama's tool-calling API describes it."""
@@ -75,28 +99,57 @@ def _check_arguments(tool: Tool, arguments: dict) -> dict:
 
 
 class ToolRegistry:
-    def __init__(self, tools: list[Tool] = ()):
+    def __init__(self, tools: list[Tool] = (), *, confirm: Callable[[Tool, dict], bool] | None = None):
         self._tools: dict[str, Tool] = {}
+        self._overrides: dict[str, str] = {}
+        # Asks the user whether a tool may run; without it, "ask" tools are refused unless the user requested them.
+        self.confirm = confirm
         for tool in tools:
             self.register(tool)
 
     def register(self, tool: Tool) -> None:
         if tool.name in self._tools:
             raise ValueError(f"A tool called {tool.name!r} is already registered.")
+        if tool.risk not in DEFAULT_POLICY:
+            raise ValueError(f"Unknown risk level {tool.risk!r} for tool {tool.name!r}.")
         self._tools[tool.name] = tool
+
+    def set_policies(self, policies: dict[str, str]) -> None:
+        """Override the default policy of some tools, e.g. {"web_search": "block"}."""
+        unknown = sorted(set(policies) - set(self._tools))
+        if unknown:
+            raise UnknownToolError(", ".join(unknown))
+        bad = sorted(name for name, policy in policies.items() if policy not in POLICIES)
+        if bad:
+            raise ValueError(f"Tool permissions must be allow, ask or block (check: {', '.join(bad)}).")
+        self._overrides.update(policies)
+
+    def policy(self, name: str) -> str:
+        return self._overrides.get(name) or DEFAULT_POLICY[self._tools[name].risk]
 
     def names(self, *, model_only: bool = False) -> frozenset[str]:
         return frozenset(name for name, tool in self._tools.items() if tool.offered_to_model or not model_only)
 
     def model_specs(self) -> list[dict]:
-        return [tool.spec() for tool in self._tools.values() if tool.offered_to_model]
+        """Tools the model may call; blocked tools are not even offered."""
+        return [tool.spec() for tool in self._tools.values() if tool.offered_to_model and self.policy(tool.name) != BLOCK]
 
-    def call(self, name: str, arguments: dict | None = None) -> Any:
-        """Run a tool for Seal itself. Bad arguments raise ToolInputError; tool failures propagate."""
+    def call(self, name: str, arguments: dict | None = None, *, requested_by_user: bool = False) -> Any:
+        """Run a tool for Seal itself. Bad arguments raise ToolInputError, a refused permission raises
+        ToolNotAllowedError, and tool failures propagate."""
         tool = self._tools.get(name)
         if tool is None:
             raise UnknownToolError(name)
-        return tool.run(_check_arguments(tool, arguments or {}))
+        checked = _check_arguments(tool, arguments or {})
+        policy = self.policy(name)
+        if policy == BLOCK:
+            raise ToolNotAllowedError("the user has turned this tool off.",
+                                      f"The {name} tool is turned off in your settings, so I can't {tool.describe(checked)}.")
+        if policy == ASK and not requested_by_user:
+            if self.confirm is None or not self.confirm(tool, checked):
+                logger.info("Tool %s was not allowed by the user.", name)
+                raise ToolNotAllowedError("the user did not allow this.", f"Okay, I won't {tool.describe(checked)}.")
+        return tool.run(checked)
 
     def run_for_model(self, name: str, arguments: object) -> str:
         """Run a tool the model asked for. Every outcome, including failure, is a short text result."""
@@ -112,7 +165,7 @@ class ToolRegistry:
             return f"Error: there is no tool called {str(name)[:40]!r}."
         try:
             return str(self.call(name, arguments))
-        except ToolInputError as error:
+        except (ToolInputError, ToolNotAllowedError) as error:
             return f"Error: {error}"
         except Exception:  # A tool failure becomes a result the model can explain, never a crash.
             logger.warning("Model tool %s failed.", name, exc_info=True)

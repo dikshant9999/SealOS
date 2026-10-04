@@ -68,7 +68,7 @@ def toolbox(searcher=None):
 def test_web_search_is_a_registered_tool_the_model_cannot_use():
     tools = toolbox(searcher=lambda query: [{"title": query}])
     assert "web_search" not in TOOL_NAMES and "web_search" in tools.names()
-    assert tools.call("web_search", {"query": "weather in Delhi"}) == [{"title": "weather in Delhi"}]
+    assert tools.call("web_search", {"query": "weather in Delhi"}, requested_by_user=True) == [{"title": "weather in Delhi"}]
     assert tools.run_for_model("web_search", {"query": "my address"}).startswith("Error: there is no tool")
 
 
@@ -85,7 +85,7 @@ def test_routed_requests_use_the_registry(isolated_sealos, monkeypatch):
     brain = Brain(generator=lambda _: pytest.fail("no model needed"), extractor=lambda _: {"memories": []})
     calls = []
     original = brain.toolbox.call
-    monkeypatch.setattr(brain.toolbox, "call", lambda name, arguments=None: calls.append(name) or original(name, arguments))
+    monkeypatch.setattr(brain.toolbox, "call", lambda name, arguments=None, **options: calls.append(name) or original(name, arguments, **options))
     assert brain.chat("12 + 4") == "16"
     assert brain.chat("set a timer for 30 hours") == "Timers can be between 1 second and 24 hours."
     assert brain.chat("12 / 0") == "I couldn't calculate that."

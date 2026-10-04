@@ -10,6 +10,7 @@ from typing import Callable
 
 from core.brain import Brain, normalise_message
 from core.config import ConfigurationError, Settings, load_settings
+from core.tool_registry import Tool
 from core.logging_setup import configure_logging
 from llm.ollama_client import HealthReport, check_health
 from memory.manager import PersistenceError, initialize_profile
@@ -40,7 +41,20 @@ def print_reply(brain: Brain, message: str) -> None:
         print(f"\nSeal: {result.display_text()}")
 
 
-def main(*, brain_factory: Callable[[], Brain] = Brain,
+def ask_permission(tool: Tool, arguments: dict) -> bool:
+    """Ask in the terminal before a tool whose permission is "ask" runs. No answer means no."""
+    try:
+        answer = input(f"\n(Seal wants to {tool.describe(arguments)}. Allow? y/n) ")
+    except EOFError:
+        return False
+    return answer.strip().lower() in {"y", "yes", "haan", "han", "ha"}
+
+
+def terminal_brain() -> Brain:
+    return Brain(confirm=ask_permission)
+
+
+def main(*, brain_factory: Callable[[], Brain] = terminal_brain,
          health_check: Callable[[Settings], HealthReport] = check_health) -> int:
     # Replies can be in any language; if the output can't show a character (e.g. redirected to a file with a
     # legacy Windows code page), print a replacement instead of crashing.
@@ -69,7 +83,11 @@ def main(*, brain_factory: Callable[[], Brain] = Brain,
     if not health.ok:
         print(f"SealOS warning: {health.message}")
         print("Seal can still use its built-in tools (calculator, clock, timers), but can't answer other requests until this is fixed.")
-    brain = brain_factory()
+    try:
+        brain = brain_factory()
+    except ConfigurationError as error:
+        print(f"SealOS configuration error: {error}")
+        return 2
     print("=" * 40)
     print("SealOS v0.3")
     print("=" * 40)

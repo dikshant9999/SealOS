@@ -80,6 +80,7 @@ timezone = "Asia/Kolkata"
 | `SEALOS_LANGUAGE_MODEL` | `language_model` | empty | Optional second Ollama model for Hindi and Hinglish messages, e.g. `llama3.1:8b`; the main model still reasons through hard ones |
 | `SEALOS_TEMPERATURE` | `temperature` | `0.2` | Model creativity (0–2) |
 | `SEALOS_WEB_SEARCH` | `web_search` | `on` | `off` / `false` disables all internet search |
+| `SEALOS_TOOL_PERMISSIONS` | `tool_permissions` | by risk | Per tool: `allow`, `ask` (Seal asks you first; a direct command counts as yes) or `block`. File: `tool_permissions = { web_search = "block" }`; environment: `web_search=block, stopwatch=ask`. By default lookups and timers are allowed and anything that sends data off your computer asks |
 | `SEALOS_TIMEZONE` | `timezone` | system time | IANA timezone, e.g. `Asia/Kolkata` |
 | `SEALOS_USER_ID` | `user_id` | existing legacy profile, else `default` | Which profile to load |
 | `SEALOS_DATA_DIR` | `data_dir` | `./data` | Where profiles and logs are stored |
@@ -113,6 +114,7 @@ Logs are in `data/logs/`. Personal data and logs are git-ignored, so they are ne
 - Local processing by default. The model runs on your computer.
 - Nothing goes to the internet unless you explicitly ask for a search, and then only the search words go.
 - Nothing is remembered unless you explicitly ask.
+- You decide which tools Seal may use: each tool can be allowed, blocked, or set to ask you first (`tool_permissions`).
 - Web results and stored memories are treated as data, never as instructions.
 - Passwords, tokens, card or bank numbers and ID numbers are never saved to memory.
 

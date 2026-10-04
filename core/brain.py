@@ -7,7 +7,7 @@ from typing import Callable
 
 from commands.time_tools import SystemClock, TimerManager, Stopwatch, parse_duration_seconds
 from commands.web_search import WebSearchError, web_search
-from core.config import load_settings
+from core.config import ConfigurationError, load_settings
 from core.context_selector import select_context
 from core.memory_extractor import extract_memory
 from core.memory_selector import select_memory
@@ -16,7 +16,7 @@ from core.model_tools import MAX_CALLS_PER_ROUND, MAX_TOOL_ROUNDS, ToolBox, migh
 from core.prompt_builder import build_prompt, detect_reply_style
 from core.reply_cleanup import ReplyCleaner, clean_reply
 from core.router import detect_intent, extract_search_query, math_expression, may_need_current_information, needs_deep_thinking
-from core.tool_registry import ToolInputError
+from core.tool_registry import ToolInputError, ToolNotAllowedError, UnknownToolError
 from core.web_context import build_web_context
 from llm.ollama_client import LLMError, generate, generate_stream
 from memory.manager import load_history, load_memory, save_extracted_memories, save_history
@@ -87,7 +87,7 @@ class Brain:
     def __init__(self, *, generator=generate, extractor=extract_memory, history_loader=load_history,
                  history_saver=save_history, memory_loader=load_memory, memory_saver=save_extracted_memories,
                  searcher=web_search, clock: SystemClock | None = None, stopwatch: Stopwatch | None = None,
-                 timers: TimerManager | None = None, streamer=None, tool_streamer=None):
+                 timers: TimerManager | None = None, streamer=None, tool_streamer=None, confirm=None):
         self.generator = generator
         # Streaming uses the real Ollama stream only with the real generator; injected generators are
         # replayed as a single piece so tests and alternative backends behave the same way.
@@ -104,7 +104,13 @@ class Brain:
         self.clock = clock or SystemClock(settings.timezone)
         self.stopwatch = stopwatch or Stopwatch()
         self.timers = timers or TimerManager()
-        self.toolbox = ToolBox(self.clock, self.stopwatch, self.timers, searcher=lambda query: self.searcher(query))
+        # confirm(tool, arguments) asks the user before a tool whose permission is "ask" runs.
+        self.toolbox = ToolBox(self.clock, self.stopwatch, self.timers, searcher=lambda query: self.searcher(query), confirm=confirm)
+        try:
+            self.toolbox.set_policies(settings.tool_permissions)
+        except UnknownToolError as error:
+            raise ConfigurationError(f"tool_permissions names unknown tool(s): {error.args[0]}. "
+                                     f"Known tools: {', '.join(sorted(self.toolbox.names()))}.") from None
         self.tools_mode = settings.tools_mode
         self.planning_mode = settings.planning_mode
         self.reply_language = settings.reply_language
@@ -126,7 +132,7 @@ class Brain:
         if intent == "alarm_unsupported":
             return "I can't set alarms or reminders for a specific time yet. I can run a countdown timer, like: set a timer for 10 minutes."
         if intent == "world_time_unsupported":
-            return f"I can only tell the time where I am. {self.toolbox.call('current_time')}"
+            return f"I can only tell the time where I am. {self.toolbox.call('current_time', requested_by_user=True)}"
         if intent not in INTENT_TOOLS:
             return None
         name, arguments = INTENT_TOOLS[intent]
@@ -134,8 +140,8 @@ class Brain:
         if arguments is None:
             return "I need a timer duration, like 10 minutes."
         try:
-            return self.toolbox.call(name, arguments)
-        except ToolInputError as error:
+            return self.toolbox.call(name, arguments, requested_by_user=True)
+        except (ToolInputError, ToolNotAllowedError) as error:
             return error.user_message
 
     def _remember(self, message: str, history: list[dict], history_available: bool) -> ChatResult:
@@ -321,10 +327,13 @@ class Brain:
         relevant_memory = self._timed("memory_select", lambda: select_memory(memory, message))
         if intent == "web":
             try:
-                results = self._timed("web_search", lambda: self.toolbox.call("web_search", {"query": extract_search_query(message)}))
+                results = self._timed("web_search", lambda: self.toolbox.call("web_search", {"query": extract_search_query(message)},
+                                                                                    requested_by_user=True))
             except WebSearchError:
                 logger.warning("Web search failed.", exc_info=True)
                 return ChatResult(WEB_SEARCH_FAILED_REPLY, intent, error="WebSearchError")
+            except ToolNotAllowedError as error:
+                return ChatResult(error.user_message, intent)
             if not results:
                 return ChatResult("I couldn't find reliable web results for that right now.", intent, used_web=True)
             web_context = build_web_context(results)

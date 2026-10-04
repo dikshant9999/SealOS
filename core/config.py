@@ -3,7 +3,7 @@
 import os
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping
 from urllib.parse import urlsplit
@@ -38,6 +38,7 @@ CONFIG_FILE_KEYS = {
     "planning": "SEALOS_PLANNING",
     "language": "SEALOS_LANGUAGE",
     "language_model": "SEALOS_LANGUAGE_MODEL",
+    "tool_permissions": "SEALOS_TOOL_PERMISSIONS",
 }
 
 
@@ -65,6 +66,7 @@ class Settings:
     planning_mode: str = "auto"
     reply_language: str | None = None  # None: reply in the user's language
     language_model: str | None = None  # None: the main model also answers Hindi and Hinglish
+    tool_permissions: dict[str, str] = field(default_factory=dict)  # per-tool "allow" / "ask" / "block" overrides
 
 
 def _validate_user_id(user_id: str, users_dir: Path) -> str:
@@ -140,6 +142,11 @@ def read_config_file(path: Path) -> dict[str, str]:
         raise ConfigurationError(f"Unknown setting(s) in {path.name}: {', '.join(unknown)}. Allowed: {', '.join(CONFIG_FILE_KEYS)}.")
     values = {}
     for key, value in data.items():
+        if key == "tool_permissions" and isinstance(value, dict):
+            if not all(isinstance(policy, str) for policy in value.values()):
+                raise ConfigurationError(f"Each entry under [tool_permissions] in {path.name} must be \"allow\", \"ask\" or \"block\".")
+            values[CONFIG_FILE_KEYS[key]] = ", ".join(f"{name}={policy}" for name, policy in value.items())
+            continue
         if isinstance(value, bool):
             text = ("on" if value else "off") if key in {"web_search", "think", "tools", "planning"} else ("true" if value else "false")
         elif isinstance(value, (int, float, str)):
@@ -161,6 +168,19 @@ def _auto_on_off(environment: Mapping[str, str], name: str) -> str:
     if value in {"off", "false", "0", "no"}:
         return "off"
     raise ConfigurationError(f"{name} must be 'auto', 'on' or 'off'.")
+
+
+def _tool_permissions(environment: Mapping[str, str]) -> dict[str, str]:
+    permissions = {}
+    for entry in environment.get("SEALOS_TOOL_PERMISSIONS", "").split(","):
+        if not entry.strip():
+            continue
+        name, separator, policy = (part.strip().lower() for part in entry.partition("="))
+        if not separator or not re.fullmatch(r"[a-z_]{1,40}", name) or policy not in {"allow", "ask", "block"}:
+            raise ConfigurationError("SEALOS_TOOL_PERMISSIONS must look like 'web_search=block, stopwatch=ask' "
+                                     "(each tool set to allow, ask or block).")
+        permissions[name] = policy
+    return permissions
 
 
 def _reply_language(environment: Mapping[str, str]) -> str | None:
@@ -241,4 +261,6 @@ def load_settings(*, base_dir: Path | None = None, environ: Mapping[str, str] | 
         reply_language=_reply_language(environment),
         # Optional second model for messages in Hindi or Hinglish; empty means the main model answers them too.
         language_model=environment.get("SEALOS_LANGUAGE_MODEL", "").strip() or None,
+        # Per-tool permissions, e.g. "web_search=block, stopwatch=ask". Tool names are checked when Seal starts.
+        tool_permissions=_tool_permissions(environment),
     )

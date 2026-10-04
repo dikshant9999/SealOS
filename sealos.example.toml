@@ -45,6 +45,12 @@
 # Internet search for explicit requests ("search for ...", "look up ..."). true = on, false = off.
 # web_search = true
 
+# Tool permissions, per tool: "allow" runs it, "ask" asks you first (a direct command like "look up ..." counts
+# as a yes), "block" turns it off. Defaults: looking things up and timers are allowed; anything that sends data
+# off this computer asks. Tools: calculate, current_time, current_date, start_timer, timer_status, cancel_timer,
+# stopwatch, web_search.
+# tool_permissions = { web_search = "allow", start_timer = "ask" }
+
 # IANA timezone for the clock. Leave unset to use the computer's time zone.
 # timezone = "Asia/Kolkata"
 
