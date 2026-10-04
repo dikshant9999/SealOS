@@ -34,6 +34,11 @@
 # A language name such as "Hindi" makes Seal always answer in that language.
 # language = "auto"
 
+# Optional second model for messages in Hindi or Hinglish (must be installed: ollama pull <model>).
+# The main model still answers maths and timer requests and works out hard questions; this model writes
+# the other Hindi and Hinglish replies. Switching models takes a few seconds the first time each language comes up. Empty = main model only.
+# language_model = "llama3.1:8b"
+
 # Model creativity, 0 to 2.
 # temperature = 0.2
 

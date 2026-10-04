@@ -37,6 +37,7 @@ CONFIG_FILE_KEYS = {
     "tools": "SEALOS_TOOLS",
     "planning": "SEALOS_PLANNING",
     "language": "SEALOS_LANGUAGE",
+    "language_model": "SEALOS_LANGUAGE_MODEL",
 }
 
 
@@ -63,6 +64,7 @@ class Settings:
     tools_mode: str = "auto"
     planning_mode: str = "auto"
     reply_language: str | None = None  # None: reply in the user's language
+    language_model: str | None = None  # None: the main model also answers Hindi and Hinglish
 
 
 def _validate_user_id(user_id: str, users_dir: Path) -> str:
@@ -237,4 +239,6 @@ def load_settings(*, base_dir: Path | None = None, environ: Mapping[str, str] | 
         planning_mode=_auto_on_off(environment, "SEALOS_PLANNING"),
         # Reply language: "auto" follows the user's language; a name such as "Hindi" fixes it.
         reply_language=_reply_language(environment),
+        # Optional second model for messages in Hindi or Hinglish; empty means the main model answers them too.
+        language_model=environment.get("SEALOS_LANGUAGE_MODEL", "").strip() or None,
     )

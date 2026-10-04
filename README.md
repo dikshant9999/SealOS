@@ -76,6 +76,7 @@ timezone = "Asia/Kolkata"
 | `SEALOS_TOOLS` | `tools` | `auto` | Let the model call the local tools itself: `auto` only when a message looks like it needs one, or `on` / `off` |
 | `SEALOS_PLANNING` | `planning` | `auto` | Plan, answer and self-check hard questions before replying: `auto` only for multi-step questions, or `on` / `off`. Several times slower |
 | `SEALOS_LANGUAGE` | `language` | `auto` | Reply language: `auto` follows the language you write in, or a name such as `Hindi` |
+| `SEALOS_LANGUAGE_MODEL` | `language_model` | empty | Optional second Ollama model for Hindi and Hinglish messages, e.g. `llama3.1:8b`; the main model still reasons through hard ones |
 | `SEALOS_TEMPERATURE` | `temperature` | `0.2` | Model creativity (0–2) |
 | `SEALOS_WEB_SEARCH` | `web_search` | `on` | `off` / `false` disables all internet search |
 | `SEALOS_TIMEZONE` | `timezone` | system time | IANA timezone, e.g. `Asia/Kolkata` |

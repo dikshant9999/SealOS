@@ -14,7 +14,7 @@ from core.memory_extractor import extract_memory
 from core.memory_selector import select_memory
 from core import planner
 from core.model_tools import MAX_CALLS_PER_ROUND, MAX_TOOL_ROUNDS, TOOL_SPECS, ToolBox, might_need_tools
-from core.prompt_builder import build_prompt
+from core.prompt_builder import build_prompt, detect_reply_style
 from core.router import detect_intent, extract_search_query, math_expression, may_need_current_information, needs_deep_thinking
 from core.web_context import build_web_context
 from llm.ollama_client import LLMError, generate, generate_stream
@@ -91,6 +91,8 @@ class Brain:
         self.tools_mode = settings.tools_mode
         self.planning_mode = settings.planning_mode
         self.reply_language = settings.reply_language
+        self.language_model = settings.language_model
+        self._model = None  # model for the current message; None means the main model
         self.log_timings = settings.log_timings
         self.web_search_enabled = settings.web_search_enabled
 
@@ -173,15 +175,19 @@ class Brain:
         """Plain-text reply for simple interfaces such as the terminal."""
         return self.respond(message).display_text()
 
+    def _model_option(self) -> dict:
+        return {"model": self._model} if self._model else {}
+
     def _generate(self, prompt: list[dict], think: bool, on_text) -> str:
         if on_text is None:
-            return self.generator(prompt, think=think) if self.generator is generate else self.generator(prompt)
+            return self.generator(prompt, think=think, **self._model_option()) if self.generator is generate else self.generator(prompt)
         if self.streamer is None:
             reply = self.generator(prompt)
             on_text(reply)
             return reply
         pieces = []
-        for piece in self.streamer(prompt, think=think) if self.streamer is generate_stream else self.streamer(prompt):
+        stream = self.streamer(prompt, think=think, **self._model_option()) if self.streamer is generate_stream else self.streamer(prompt)
+        for piece in stream:
             pieces.append(piece)
             on_text(piece)
         return "".join(pieces).strip()
@@ -199,7 +205,7 @@ class Brain:
         messages, said = list(prompt), []
         for _round in range(MAX_TOOL_ROUNDS):
             calls, pieces = [], []
-            for piece in self.tool_streamer(messages, think=think, tools=TOOL_SPECS, tool_calls=calls):
+            for piece in self.tool_streamer(messages, think=think, tools=TOOL_SPECS, tool_calls=calls, **self._model_option()):
                 if on_text is not None:
                     if said and not pieces:
                         on_text(" ")  # keep text from separate rounds apart
@@ -230,7 +236,12 @@ class Brain:
         return self.planning_mode == "on" or needs_deep_thinking(message)
 
     def _deliberate(self, prompt: list[dict], message: str, on_text, tools_used: list[str]) -> tuple[str, bool]:
-        """Plan, draft (with tools) and self-check an answer; only the checked answer reaches on_text."""
+        """Plan, draft (with tools) and self-check an answer; only the checked answer reaches on_text.
+
+        With a language model set, the main model plans and drafts, and the language model does the check,
+        so the reasoning comes from the stronger model and the final wording from the better speaker.
+        """
+        language_model, self._model = self._model, None
         try:
             plan = self._timed("plan", lambda: self._generate(planner.plan_prompt(prompt), False, None))
         except LLMError as error:
@@ -241,6 +252,7 @@ class Brain:
             draft = self._timed("draft", lambda: self._generate_with_tools(draft_messages, True, None, tools_used))
         else:
             draft = self._timed("draft", lambda: self._generate(draft_messages, True, None))
+        self._model = language_model
         try:
             review = self._timed("review", lambda: self._generate(planner.review_prompt(prompt, message, draft), True, None))
         except LLMError as error:
@@ -263,6 +275,10 @@ class Brain:
         if not message:
             return ChatResult("Please type a message.")
         intent = detect_intent(message)
+        # Hindi and Hinglish messages (or every message, when a non-English reply language is fixed)
+        # go to the language model when one is set.
+        wants_language_model = (self.reply_language.lower() != "english" if self.reply_language else detect_reply_style(message))
+        self._model = self.language_model if self.language_model and wants_language_model else None
         if intent == "exit":
             return ChatResult("Goodbye.", intent)
         if intent == "timer_set" and parse_duration_seconds(message) is None and self._tools_available():
@@ -319,6 +335,8 @@ class Brain:
                 revised.append(was_revised)
                 return answer
         elif self._offer_tools(intent, message):
+            # The language model is weaker with tools and numbers, so the main model answers these itself.
+            self._model = None
             generate_reply = lambda: self._generate_with_tools(prompt, think, stream_to, tools_used)
         else:
             generate_reply = lambda: self._generate(prompt, think, stream_to)
