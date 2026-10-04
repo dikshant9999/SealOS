@@ -69,12 +69,14 @@ class ChatResult:
     used_thinking: bool = False
     outdated_note: str | None = None  # set when the answer may depend on information newer than the model
     tools_used: tuple[str, ...] = ()  # local tools the model called while answering
+    tool_labels: tuple[str, ...] = ()  # the same tools as the user knows them ("calculator"), without repeats
     used_planning: bool = False  # the answer was planned, drafted and self-checked
     revised: bool = False  # the self-check corrected the draft
 
     def notes(self) -> list[str]:
         """Short notes a plain-text interface should show after the answer."""
-        return [note for note in (self.outdated_note, HISTORY_NOT_SAVED_NOTE if self.history_save_failed else None) if note]
+        used = f"(Used: {', '.join(self.tool_labels)}.)" if self.tool_labels else None
+        return [note for note in (used, self.outdated_note, HISTORY_NOT_SAVED_NOTE if self.history_save_failed else None) if note]
 
     def display_text(self) -> str:
         """Text for plain-text interfaces: the answer plus any notes."""
@@ -105,7 +107,8 @@ class Brain:
         self.stopwatch = stopwatch or Stopwatch()
         self.timers = timers or TimerManager()
         # confirm(tool, arguments) asks the user before a tool whose permission is "ask" runs.
-        self.toolbox = ToolBox(self.clock, self.stopwatch, self.timers, searcher=lambda query: self.searcher(query), confirm=confirm)
+        self.toolbox = ToolBox(self.clock, self.stopwatch, self.timers, searcher=lambda query: self.searcher(query), confirm=confirm,
+                               workspace_dir=settings.workspace_dir)
         try:
             self.toolbox.set_policies(settings.tool_permissions)
         except UnknownToolError as error:
@@ -200,6 +203,9 @@ class Brain:
         if intent != "llm" or not self._tools_available():
             return False
         return self.tools_mode == "on" or might_need_tools(message)
+
+    def _tool_labels(self, names: list[str]) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(self.toolbox.label(name) for name in names))
 
     def _generate_with_tools(self, prompt: list[dict], think: bool, on_text, tools_used: list[str]) -> str:
         """Let the model call local tools, feed it the results, and return everything it said."""
@@ -377,7 +383,8 @@ class Brain:
             # The failure reply is not a real assistant turn, so this exchange is not added to history.
             logger.warning("LLM generation failed (%s): %s; exchange not saved to history.", type(error).__name__, error)
             return ChatResult(error.user_message, intent, used_web=web_context is not None, error=type(error).__name__,
-                              streamed=False, used_thinking=think, tools_used=tuple(tools_used), used_planning=planned)
+                              streamed=False, used_thinking=think, tools_used=tuple(tools_used),
+                              tool_labels=self._tool_labels(tools_used), used_planning=planned)
         if on_text is not None:
             show(cleaner.finish())
         reply = clean_reply(reply, message)
@@ -386,4 +393,5 @@ class Brain:
             outdated = OUTDATED_NOTE_WEB if self.web_search_enabled else OUTDATED_NOTE_NO_WEB
         return self._record_exchange(message, reply, history, history_available, intent=intent, used_web=web_context is not None,
                                      streamed=bool(delivered), used_thinking=think, outdated_note=outdated,
-                                     tools_used=tuple(tools_used), used_planning=planned, revised=any(revised))
+                                     tools_used=tuple(tools_used), tool_labels=self._tool_labels(tools_used),
+                                     used_planning=planned, revised=any(revised))

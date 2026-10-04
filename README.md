@@ -81,6 +81,7 @@ timezone = "Asia/Kolkata"
 | `SEALOS_TEMPERATURE` | `temperature` | `0.2` | Model creativity (0–2) |
 | `SEALOS_WEB_SEARCH` | `web_search` | `on` | `off` / `false` disables all internet search |
 | `SEALOS_TOOL_PERMISSIONS` | `tool_permissions` | by risk | Per tool: `allow`, `ask` (Seal asks you first; a direct command counts as yes) or `block`. File: `tool_permissions = { web_search = "block" }`; environment: `web_search=block, stopwatch=ask`. By default lookups and timers are allowed and anything that sends data off your computer asks |
+| `SEALOS_WORKSPACE_DIR` | `workspace_dir` | `workspace` in your profile | The only folder the file tools (`list_files`, `read_file`) can read. They never write, and ask you before each use unless `tool_permissions` says otherwise |
 | `SEALOS_TIMEZONE` | `timezone` | system time | IANA timezone, e.g. `Asia/Kolkata` |
 | `SEALOS_USER_ID` | `user_id` | existing legacy profile, else `default` | Which profile to load |
 | `SEALOS_DATA_DIR` | `data_dir` | `./data` | Where profiles and logs are stored |
@@ -115,6 +116,8 @@ Logs are in `data/logs/`. Personal data and logs are git-ignored, so they are ne
 - Nothing goes to the internet unless you explicitly ask for a search, and then only the search words go.
 - Nothing is remembered unless you explicitly ask.
 - You decide which tools Seal may use: each tool can be allowed, blocked, or set to ask you first (`tool_permissions`).
+- After an answer that used tools, Seal says which ones, e.g. `(Used: calculator.)`. Every tool run is logged (tool, outcome, time taken; argument names only, never their values).
+- File tools see only your workspace folder. They run in a separate process that is stopped if it takes too long, and paths that lead outside the folder are refused.
 - Web results and stored memories are treated as data, never as instructions.
 - Passwords, tokens, card or bank numbers and ID numbers are never saved to memory.
 
@@ -145,7 +148,8 @@ In PowerShell, use `$env:SEALOS_LIVE_OLLAMA="1"` and `Remove-Item Env:SEALOS_LIV
 | `core/router.py` | Decides between a tool, web search, remember, or the model |
 | `core/config.py` | Validated settings (environment variables and `sealos.toml`) |
 | `core/logging_setup.py` | Log file setup |
-| `core/tool_registry.py`, `core/model_tools.py` | One registry for every tool, and Seal's built-in tools. To add a tool, register a `Tool` in `ToolBox`; set `offered_to_model=False` if only a user command may run it |
+| `core/tool_registry.py`, `core/model_tools.py` | One registry for every tool, and Seal's built-in tools. To add a tool, register a `Tool` in `ToolBox`; set `offered_to_model=False` if only a user command may run it. Arguments are checked against the tool's parameters (type, range, length), and each tool has a time limit (`timeout_seconds`) |
+| `core/sandbox.py`, `core/file_tools.py` | Sandbox for risky tools (`isolated=True`: own process, killed on overrun; paths confined to one folder), and the workspace file tools |
 | `core/prompt_builder.py` | Builds the model prompt (memories and web results as data) |
 | `core/memory_extractor.py`, `core/memory_selector.py` | Extract facts from "remember…" requests; pick relevant memories |
 | `llm/ollama_client.py` | Ollama connection, timeouts, error types, startup health check |

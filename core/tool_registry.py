@@ -5,6 +5,9 @@ reach it by name, so adding a tool does not mean changing them. Each tool also s
 call it on its own: only local, low-risk tools are offered to the model, while tools that send data out or
 change what Seal knows (web search, memory) run only on an explicit user command.
 
+Every run is checked against the tool's declared arguments, limited in time, and written to the log.
+Tools marked ``isolated`` run in a separate process (see core/sandbox.py) that is killed if it overruns.
+
 Permissions: every tool has a policy. "allow" runs it, "block" never does, and "ask" runs it only after the
 user agrees, unless the user asked for it directly (a "look up ..." command is its own consent). The default
 policy follows how risky the tool is; the user can override it per tool in the settings.
@@ -13,8 +16,12 @@ policy follows how risky the tool is; the user can override it per tool in the s
 import json
 import logging
 import math
+import threading
 from dataclasses import dataclass
+from time import perf_counter
 from typing import Any, Callable
+
+from core import sandbox
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +42,10 @@ class UnknownToolError(KeyError):
     """No tool with that name is registered (or it is not available to the caller)."""
 
 
+class ToolTimeoutError(Exception):
+    """The tool did not finish within its time limit."""
+
+
 class ToolNotAllowedError(Exception):
     """The tool is blocked in the settings, or the user did not agree to run it."""
 
@@ -48,6 +59,7 @@ POLICIES = (ALLOW, ASK, BLOCK)
 # How risky a tool is: "read" only looks something up on this computer, "change" changes something local and
 # easy to undo (a timer), "external" sends data off this computer, "sensitive" touches files, apps or accounts.
 DEFAULT_POLICY = {"read": ALLOW, "change": ALLOW, "external": ASK, "sensitive": ASK}
+DEFAULT_TIMEOUT_SECONDS = 5.0
 
 
 @dataclass(frozen=True)
@@ -60,6 +72,9 @@ class Tool:
     offered_to_model: bool = True
     risk: str = "read"
     action: Callable[[dict], str] | None = None  # what running it would do, in words, for permission questions
+    label: str = ""  # short name shown to the user ("calculator"); defaults to the tool name
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
+    isolated: bool = False  # run in a separate, killable process; ``run`` must then be a module-level function
 
     def describe(self, arguments: dict) -> str:
         return self.action(arguments) if self.action else f"use the {self.name} tool"
@@ -72,17 +87,29 @@ class Tool:
         }}
 
 
+def _range_error(name: str, schema: dict) -> ToolInputError:
+    low, high = schema.get("minimum"), schema.get("maximum")
+    bounds = f"between {low:g} and {high:g}" if low is not None and high is not None else \
+        f"at least {low:g}" if low is not None else f"at most {high:g}"
+    return ToolInputError(f"{name} must be {bounds}.", user_message=schema.get("range_message"))
+
+
 def _check_arguments(tool: Tool, arguments: dict) -> dict:
-    """Check required arguments and simple types (string, number, enum); return the arguments to use."""
-    checked = dict(arguments)
+    """Check arguments against the tool's declared parameters and return only the declared ones.
+
+    Supported checks: required, type (string, number, integer, boolean), enum, minimum / maximum for numbers,
+    and maxLength for text. ``range_message`` in a parameter gives the user-facing wording for range errors.
+    """
+    parameters = tool.parameters or {}
     for name in tool.required:
-        if checked.get(name) in (None, ""):
+        if arguments.get(name) in (None, ""):
             raise ToolInputError(f"{name} is required.")
-    for name, schema in (tool.parameters or {}).items():
-        if name not in checked or checked[name] is None:
+    checked = {}
+    for name, schema in parameters.items():
+        if arguments.get(name) is None:
             continue
-        value, kind = checked[name], schema.get("type")
-        if kind == "number":
+        value, kind = arguments[name], schema.get("type")
+        if kind in ("number", "integer"):
             if isinstance(value, str):
                 try:
                     value = float(value)
@@ -90,12 +117,51 @@ def _check_arguments(tool: Tool, arguments: dict) -> dict:
                     raise ToolInputError(f"{name} must be a number.") from None
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
                 raise ToolInputError(f"{name} must be a number.")
-        elif kind == "string" and not isinstance(value, str):
-            raise ToolInputError(f"{name} must be text.")
+            if kind == "integer":
+                if value != int(value):
+                    raise ToolInputError(f"{name} must be a whole number.")
+                value = int(value)
+            if ("minimum" in schema and value < schema["minimum"]) or ("maximum" in schema and value > schema["maximum"]):
+                raise _range_error(name, schema)
+        elif kind == "string":
+            if not isinstance(value, str):
+                raise ToolInputError(f"{name} must be text.")
+            if len(value) > schema.get("maxLength", 1000):
+                raise ToolInputError(f"{name} is too long (at most {schema.get('maxLength', 1000)} characters).")
+        elif kind == "boolean" and not isinstance(value, bool):
+            raise ToolInputError(f"{name} must be true or false.")
         if "enum" in schema and value not in schema["enum"]:
             raise ToolInputError(f"{name} must be one of: {', '.join(map(str, schema['enum']))}.")
         checked[name] = value
-    return checked
+    return checked  # arguments the tool did not declare are dropped, so a tool only ever sees what it asked for
+
+
+def _run_with_time_limit(tool: Tool, arguments: dict) -> Any:
+    """Run the tool, giving up after its time limit. Isolated tools run in a separate process that is killed;
+    others run in a background thread that is abandoned (it cannot be stopped, so only quick, local tools run this way)."""
+    if tool.isolated:
+        try:
+            return sandbox.run_isolated(tool.run, arguments, tool.timeout_seconds)
+        except sandbox.SandboxTimeout:
+            raise ToolTimeoutError(tool.name) from None
+        except sandbox.SandboxInputError as error:
+            raise ToolInputError(str(error), user_message=error.user_message) from None
+    outcome = {}
+
+    def work():
+        try:
+            outcome["result"] = tool.run(arguments)
+        except BaseException as error:  # handed to the caller below
+            outcome["error"] = error
+
+    worker = threading.Thread(target=work, name=f"seal-tool-{tool.name}", daemon=True)
+    worker.start()
+    worker.join(tool.timeout_seconds)
+    if worker.is_alive():
+        raise ToolTimeoutError(tool.name)
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["result"]
 
 
 class ToolRegistry:
@@ -142,14 +208,34 @@ class ToolRegistry:
             raise UnknownToolError(name)
         checked = _check_arguments(tool, arguments or {})
         policy = self.policy(name)
+        caller = "user" if requested_by_user else "model"
         if policy == BLOCK:
+            logger.info("tool_audit tool=%s caller=%s outcome=blocked", name, caller)
             raise ToolNotAllowedError("the user has turned this tool off.",
                                       f"The {name} tool is turned off in your settings, so I can't {tool.describe(checked)}.")
         if policy == ASK and not requested_by_user:
             if self.confirm is None or not self.confirm(tool, checked):
-                logger.info("Tool %s was not allowed by the user.", name)
+                logger.info("tool_audit tool=%s caller=%s outcome=declined", name, caller)
                 raise ToolNotAllowedError("the user did not allow this.", f"Okay, I won't {tool.describe(checked)}.")
-        return tool.run(checked)
+        started, outcome = perf_counter(), "error"
+        try:
+            result = _run_with_time_limit(tool, checked)
+            outcome = "ok"
+            return result
+        except ToolTimeoutError:
+            outcome = "timeout"
+            raise
+        except ToolInputError:
+            outcome = "bad_input"
+            raise
+        finally:
+            # Argument names only: values can be personal (a search query, a file name).
+            logger.info("tool_audit tool=%s caller=%s outcome=%s elapsed_ms=%.0f arguments=%s", name, caller, outcome,
+                        (perf_counter() - started) * 1000, ",".join(sorted(checked)) or "-")
+
+    def label(self, name: str) -> str:
+        tool = self._tools.get(name)
+        return (tool.label or tool.name) if tool else name
 
     def run_for_model(self, name: str, arguments: object) -> str:
         """Run a tool the model asked for. Every outcome, including failure, is a short text result."""
@@ -167,6 +253,8 @@ class ToolRegistry:
             return str(self.call(name, arguments))
         except (ToolInputError, ToolNotAllowedError) as error:
             return f"Error: {error}"
+        except ToolTimeoutError:
+            return "Error: the tool took too long and was stopped."
         except Exception:  # A tool failure becomes a result the model can explain, never a crash.
             logger.warning("Model tool %s failed.", name, exc_info=True)
             return "Error: the tool failed."

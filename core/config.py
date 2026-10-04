@@ -39,6 +39,7 @@ CONFIG_FILE_KEYS = {
     "language": "SEALOS_LANGUAGE",
     "language_model": "SEALOS_LANGUAGE_MODEL",
     "tool_permissions": "SEALOS_TOOL_PERMISSIONS",
+    "workspace_dir": "SEALOS_WORKSPACE_DIR",
 }
 
 
@@ -67,6 +68,7 @@ class Settings:
     reply_language: str | None = None  # None: reply in the user's language
     language_model: str | None = None  # None: the main model also answers Hindi and Hinglish
     tool_permissions: dict[str, str] = field(default_factory=dict)  # per-tool "allow" / "ask" / "block" overrides
+    workspace_dir: Path | None = None  # the only folder the file tools can see; None turns them off
 
 
 def _validate_user_id(user_id: str, users_dir: Path) -> str:
@@ -153,7 +155,7 @@ def read_config_file(path: Path) -> dict[str, str]:
             text = str(value)
         else:
             raise ConfigurationError(f"Setting '{key}' in {path.name} must be text, a number or true/false.")
-        if key == "data_dir" and text.strip():
+        if key in ("data_dir", "workspace_dir") and text.strip():
             text = str((path.parent / text).resolve())
         values[CONFIG_FILE_KEYS[key]] = text
     return values
@@ -263,4 +265,7 @@ def load_settings(*, base_dir: Path | None = None, environ: Mapping[str, str] | 
         language_model=environment.get("SEALOS_LANGUAGE_MODEL", "").strip() or None,
         # Per-tool permissions, e.g. "web_search=block, stopwatch=ask". Tool names are checked when Seal starts.
         tool_permissions=_tool_permissions(environment),
+        # The folder Seal's file tools may read (nothing outside it). Defaults to a "workspace" folder in the user's profile.
+        workspace_dir=Path(workspace).expanduser().resolve() if (workspace := environment.get("SEALOS_WORKSPACE_DIR", "").strip())
+        else (users_dir / user_id / "workspace").resolve(),
     )

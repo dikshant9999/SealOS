@@ -235,7 +235,7 @@ def test_endless_tool_calls_are_cut_off(isolated_sealos, monkeypatch):
 
 def test_works_without_streaming_too(isolated_sealos, monkeypatch):
     scripted_ollama(monkeypatch, [tool_call("calculate", {"expression": "450 / 3"})], "150 each.")
-    assert brain().chat("if I pay 450 for 3 tickets how much is each") == "150 each."
+    assert brain().chat("if I pay 450 for 3 tickets how much is each") == "150 each.\n\n(Used: calculator.)"
 
 
 # ---------------------------------------------------------------- settings
