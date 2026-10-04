@@ -38,6 +38,15 @@ Checking step (internal):
 - Otherwise reply with only the corrected full answer, written to the user in the language the language rules above
   require. Do not mention the draft or this check."""
 
+REWRITE_INSTRUCTIONS = """
+
+Rewriting step (internal):
+- The user's question and a draft answer follow. The draft is correct but may be in the wrong language or script.
+- Rewrite the draft as the final reply, following the language rules and reply style above.
+- Keep every number, name and unit exactly as in the draft. Do not add, change or recalculate anything.
+- Reply with only the rewritten answer. Do not mention the draft or this step."""
+
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 _OK = re.compile(r"^\W*ok\W*$", re.IGNORECASE)
 # Small models sometimes describe the draft instead of rewriting it; such commentary is not an answer.
 _COMMENTARY = re.compile(r"\b(?:the|this|your|my) (?:draft|original answer|answer above)\b|\bno (?:changes|corrections) (?:are )?needed\b",
@@ -73,3 +82,27 @@ def reviewed_answer(draft: str, review: str) -> tuple[str, bool]:
     if len(review) < 0.3 * len(draft) and len(review) < 40:
         return draft, False  # too short to be a full corrected answer
     return review, review != draft
+
+
+_SCRIPT_REMINDER = {
+    "hinglish": "Write the answer in Hinglish using only Latin (English) letters. Transliterate any Devanagari in the draft into Latin letters; do not copy Devanagari.",
+    "devanagari": "Write the answer in simple Hindi in Devanagari script.",
+}
+
+
+def rewrite_prompt(prompt: list[dict], message: str, draft: str, style: str | None = None) -> list[dict]:
+    """Ask the language model to put a correct draft into the reply style without touching its facts."""
+    return [*_with_system_suffix(prompt[:-1], REWRITE_INSTRUCTIONS),
+            {"role": "user", "content": f"Question:\n{message}\n\nDraft answer:\n{draft}\n\n{_SCRIPT_REMINDER.get(style, '')}".rstrip()}]
+
+
+def _numbers(text: str) -> set[str]:
+    return {number.replace(",", "").rstrip(".") for number in _NUMBER.findall(text)}
+
+
+def rewritten_answer(draft: str, rewrite: str) -> str:
+    """The rewrite, unless it is empty or drops or changes a number from the draft; then the draft."""
+    rewrite = rewrite.strip()
+    if not rewrite or not _numbers(draft) <= _numbers(rewrite):
+        return draft
+    return rewrite

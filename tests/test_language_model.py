@@ -81,8 +81,43 @@ def test_the_next_english_message_goes_back_to_the_main_model(isolated_sealos, m
     assert models == ["llama3.1:8b", "qwen3:8b"]
 
 
-def test_hinglish_maths_stays_with_the_main_model_and_its_calculator(isolated_sealos, monkeypatch):
+def record_tool_calls(monkeypatch, draft, rewrite):
+    calls = []
+
+    def chat(**kwargs):
+        calls.append((kwargs["model"], kwargs.get("think")))
+        text = rewrite if "Rewriting step" in kwargs["messages"][0]["content"] else draft
+        return iter([{"message": {"content": text}}, {"message": {"content": ""}, "done": True}]) if kwargs.get("stream") else {"message": {"content": text}}
+
+    monkeypatch.setattr(ollama_client, "chat", chat)
+    return calls
+
+
+def test_hinglish_maths_is_drafted_by_the_main_model_with_thinking_then_reworded(isolated_sealos, monkeypatch):
     monkeypatch.setenv("SEALOS_LANGUAGE_MODEL", "llama3.1:8b")
-    models = record_models(monkeypatch)
-    brain().respond("1240 ko 3 logon mein baanto aur 10% tip jodo", on_text=lambda _: None)
-    assert models == ["qwen3:8b"]
+    calls = record_tool_calls(monkeypatch, "Each gets 454.67.", "Har ek ko 454.67 milega.")
+    seen = []
+    result = brain().respond("1240 ko 3 logon mein baanto aur 10% tip jodo", on_text=seen.append)
+    assert [model for model, _ in calls] == ["qwen3:8b", "llama3.1:8b"]
+    assert calls[0][1] is True
+    assert result.text == "Har ek ko 454.67 milega." and seen == ["Har ek ko 454.67 milega."]
+
+
+def test_a_rewrite_that_changes_a_number_is_dropped(isolated_sealos, monkeypatch):
+    monkeypatch.setenv("SEALOS_LANGUAGE_MODEL", "llama3.1:8b")
+    record_tool_calls(monkeypatch, "Each gets 454.67.", "Har ek ko 500.14 milega.")
+    assert brain().respond("1240 ko 3 logon mein baanto aur 10% tip jodo", on_text=lambda _: None).text == "Each gets 454.67."
+
+
+def test_english_tool_questions_think_and_skip_the_rewrite(isolated_sealos, monkeypatch):
+    monkeypatch.setenv("SEALOS_LANGUAGE_MODEL", "llama3.1:8b")
+    calls = record_tool_calls(monkeypatch, "It is 360.", "unused")
+    assert brain().respond("split 1240 between 3 people and add a 10% tip", on_text=lambda _: None).text == "It is 360."
+    assert calls == [("qwen3:8b", True)]
+
+
+def test_rewritten_answer_keeps_every_draft_number():
+    from core.planner import rewritten_answer
+    assert rewritten_answer("It is 1,240.50 total", "Kul 1240.50 hai") == "Kul 1240.50 hai"
+    assert rewritten_answer("It is 360", "Kul 36 hai") == "It is 360"
+    assert rewritten_answer("It is 360", "  ") == "It is 360"

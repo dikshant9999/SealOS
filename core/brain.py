@@ -230,6 +230,21 @@ class Brain:
         said.append(self._generate(messages, think, on_text))
         return " ".join(said)
 
+    def _draft_and_rewrite(self, prompt: list[dict], message: str, language_model: str, on_text, tools_used: list[str]) -> str:
+        """The main model answers with tools; the language model rewrites that draft in the reply style."""
+        draft = self._generate_with_tools(prompt, True, None, tools_used)
+        self._model = language_model
+        try:
+            answer = planner.rewritten_answer(draft, self._timed("rewrite", lambda: self._generate(planner.rewrite_prompt(prompt, message, draft, detect_reply_style(message)), False, None)))
+        except LLMError as error:
+            logger.warning("Rewrite failed (%s); keeping the draft.", type(error).__name__)
+            answer = draft
+        finally:
+            self._model = None
+        if on_text is not None:
+            on_text(answer)
+        return answer
+
     def _plan_first(self, intent: str, message: str) -> bool:
         if intent != "llm" or self.planning_mode == "off":
             return False
@@ -279,6 +294,7 @@ class Brain:
         # go to the language model when one is set.
         wants_language_model = (self.reply_language.lower() != "english" if self.reply_language else detect_reply_style(message))
         self._model = self.language_model if self.language_model and wants_language_model else None
+        rewrite_with = self._model
         if intent == "exit":
             return ChatResult("Goodbye.", intent)
         if intent == "timer_set" and parse_duration_seconds(message) is None and self._tools_available():
@@ -337,7 +353,11 @@ class Brain:
         elif self._offer_tools(intent, message):
             # The language model is weaker with tools and numbers, so the main model answers these itself.
             self._model = None
-            generate_reply = lambda: self._generate_with_tools(prompt, think, stream_to, tools_used)
+            think = True  # read tool results carefully
+            if rewrite_with:
+                generate_reply = lambda: self._draft_and_rewrite(prompt, message, rewrite_with, stream_to, tools_used)
+            else:
+                generate_reply = lambda: self._generate_with_tools(prompt, think, stream_to, tools_used)
         else:
             generate_reply = lambda: self._generate(prompt, think, stream_to)
         try:
