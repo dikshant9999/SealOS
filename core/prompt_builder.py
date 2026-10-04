@@ -3,6 +3,8 @@
 import json
 import re
 
+from core.router import asks_about_user
+
 SYSTEM_PROMPT = """You are Seal, the local AI assistant inside SealOS.
 
 Identity and knowledge:
@@ -38,7 +40,10 @@ Factual discipline and spoken-output contract:
 - If reliable information is unavailable, say so plainly in one or two spoken sentences. For an unfamiliar organisation, do not invent a company profile, industry, location, website, or business activity.
 - When web-reference material is supplied, use only facts supported by that material; synthesize the answer rather than reciting source titles, snippets, or URLs.
 - Default output is plain spoken prose: no Markdown headings, numbered lists, bullet lists, tables, bold text, or structured reports unless the user explicitly requests them or structure is genuinely necessary.
-- Do not read URLs aloud unless the user explicitly asks for a website or address."""
+- Do not read URLs aloud unless the user explicitly asks for a website or address.
+- When you are not sure of something, say so in a few words (for example "I think" or "I'm not certain, but") instead of
+  stating it as fact. Do not hedge things you know well.
+- Do not add currency symbols, units or other details the user did not give."""
 
 
 LANGUAGE_AUTO = """
@@ -71,6 +76,16 @@ Reply style for this message:
   not formal or literary Hindi. Common English words that people use in Hindi (phone, timer, bill) can stay as they are.
 """
 
+ABOUT_USER = """
+
+About this message:
+- The user may be asking about a personal detail of their own (a name, date, age, place, preference or similar).
+  For such details use only the saved user information in these instructions (if any) and what they said earlier
+  in this conversation.
+- If the detail is not there, say plainly that you don't know it yet and that they can tell you, for example with
+  "remember that ..." (or "yaad rakhna ki ..." in Hindi). Never guess personal details.
+- If the message is really a different kind of question (advice, a plan, a calculation), answer it normally."""
+
 # Common Hindi words as people type them in Latin letters. Words that are also common in English ("do", "the") are left out.
 _HINGLISH_WORDS = frozenset("""
 hai hain mujhe mujhko mera meri mere tera teri tere kya kyu kyun kyon kaise kaisa kaisi ko mein aur nahi nahin
@@ -93,10 +108,12 @@ def detect_reply_style(message: str) -> str | None:
     return "hinglish" if hindi >= 2 and hindi >= 0.3 * len(words) else None
 
 
-def build_system_prompt(memory: dict, language: str | None = None, style: str | None = None) -> dict:
+def build_system_prompt(memory: dict, language: str | None = None, style: str | None = None, about_user: bool = False) -> dict:
     text = SYSTEM_PROMPT + (LANGUAGE_FIXED.format(language=language) if language else LANGUAGE_AUTO)
     if not language and style:
         text += {"hinglish": STYLE_HINGLISH, "devanagari": STYLE_DEVANAGARI}[style]
+    if about_user:
+        text += ABOUT_USER
     # Values are JSON-encoded so a stored memory cannot add lines that look like new instructions.
     facts = [f"- {json.dumps(str(key), ensure_ascii=False)}: {json.dumps(value, ensure_ascii=False)}"
              for category in memory.values() if isinstance(category, dict) for key, value in category.items()]
@@ -112,7 +129,7 @@ def build_prompt(memory: dict, history: list[dict], message: str, web_context: s
 
     ``language`` fixes the reply language (e.g. "Hindi"); None means reply in the user's language.
     """
-    prompt = [build_system_prompt(memory, language, detect_reply_style(message)), *history]
+    prompt = [build_system_prompt(memory, language, detect_reply_style(message), asks_about_user(message)), *history]
     if web_context:
         prompt.append({
             "role": "user",

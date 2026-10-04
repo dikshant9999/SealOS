@@ -120,6 +120,8 @@ _TIME_SENSITIVE = re.compile(
 )
 
 
+# A question pinned to an earlier year ("who won the 1983 world cup") has a settled answer, unless it also asks about now.
+_SETTLED_PAST = re.compile(r"^(?!.*\b(?:current|currently|latest|now|still|recent|upcoming|today)\b).*\b(?:1\d{3}|20(?:[01]\d|2[0-3]))\b")
 _QUESTION_START = re.compile(r"(?:who|what|when|where|which|how|is|are|was|were|did|does|do|has|have|can|tell me|give me)\b")
 
 
@@ -132,11 +134,28 @@ def needs_deep_thinking(message: str) -> bool:
     return len(numbers) >= 2 and len(text) >= 60 and bool(_QUANTITY_QUESTION.search(text))
 
 
+# Questions about the user themselves ("what is my sister's name", "mera birthday kab hai"). Only saved
+# memories and the conversation can answer these, so the model must not guess.
+_ABOUT_USER = re.compile(
+    r"\b(?:what|who|when|where|which)(?:'s| is| are| was| were)? my\b|\bwho am i\b|\bhow old am i\b|\btell me my\b"
+    r"|\bwhere do i (?:live|work|study|stay)\b|\bwhat do i (?:like|love|hate|do|study|prefer)\b"
+    r"|\bdo you (?:know|remember) (?:my|me|who i|what i|where i|when i|when my|what my|who my)\b"
+    r"|\bmer[aie]\b.*\b(?:kya|kaun|kab|kahan|kahaan) (?:hai|hain|tha|thi|h)\b|\bmain kaun (?:hoon|hun)\b"
+    r"|मेर[ाीे].*(?:क्या|कौन|कब|कहाँ|कहां) (?:है|हैं|था|थी)|मैं कौन"
+)
+
+
+def asks_about_user(message: str) -> bool:
+    """A question about the user's own details. Messages with numbers are left out: those are usually sums."""
+    text = message.lower().strip()
+    return not re.search(r"\d", text) and bool(_ABOUT_USER.search(text))
+
+
 def may_need_current_information(message: str) -> bool:
     """Factual questions whose answer may have changed since the model was trained (not about the user)."""
     text = message.lower().strip()
     is_question = text.endswith("?") or bool(_QUESTION_START.match(text))
-    return is_question and bool(_TIME_SENSITIVE.search(text)) and not _FIRST_PERSON.search(text)
+    return is_question and bool(_TIME_SENSITIVE.search(text)) and not _FIRST_PERSON.search(text) and not _SETTLED_PAST.search(text)
 
 
 def detect_intent(message: str) -> str:

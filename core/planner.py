@@ -34,6 +34,7 @@ Checking step (internal):
 - The user's question and your draft answer follow.
 - Check the draft carefully: does it answer exactly what was asked, are the facts and every calculation right,
   is anything important missing, and does it follow the response style rules above?
+- If the draft states a guess or a fact you are not sure of as certain, correct it to say briefly that you are not sure.
 - If the draft is correct and complete, reply with exactly: OK
 - Otherwise reply with only the corrected full answer, written to the user in the language the language rules above
   require. Do not mention the draft or this check."""

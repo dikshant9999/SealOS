@@ -275,7 +275,8 @@ def test_terminal_explains_an_answer_that_broke_off(isolated_sealos, monkeypatch
     ("who is the president of France?", True), ("who won the last world cup", True), ("what is the latest iphone?", True),
     ("what's the price of gold?", True), ("what happened in 2025?", True), ("why is the sky blue?", False),
     ("who is my friend?", False), ("what is my current project", False), ("this week has been recent chaos", False),
-    ("who is Albert Einstein?", False),
+    ("who is Albert Einstein?", False), ("who won the 1983 cricket world cup", False), ("who was the president of France in 1990?", False),
+    ("who won the 2022 world cup?", False), ("who is the current captain since 2019?", True),
 ])
 def test_time_sensitive_questions_are_detected(message, expected):
     assert may_need_current_information(message) is expected

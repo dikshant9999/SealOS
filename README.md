@@ -11,6 +11,7 @@ SealOS is a local-first, privacy-first personal AI assistant. The long-term goal
 - **Local chat** with a model running in [Ollama](https://ollama.com) (default `qwen3:8b`). Nothing is sent to a cloud AI. Answers appear word by word as they are generated.
 - **Thinks harder only when needed:** multi-step questions (plans, comparisons, word problems, "step by step") use the model's slower thinking mode; everyday questions stay fast.
 - **Honest about outdated knowledge:** for questions like "who is the president of…", Seal adds a note that things may have changed and offers to look it up.
+- **Honest when unsure:** Seal says when it isn't sure instead of stating a guess as fact, and never guesses your own details ("what's my sister's name?"): if you haven't told it, it says so.
 - **Built-in tools that never guess:** calculator (safe — it cannot run code; understands "what's 5 plus 3", "15% of 80", "add 12 and 30"), date and time, stopwatch, countdown timer ("remind me in 10 minutes"). It says plainly that it can't set alarms for a clock time yet.
 - **Speaks your language:** Seal answers in the language you write in, including Hindi and Hinglish, or always in one language you choose. Built-in tool replies (timers, calculator, notes) are still in English.
 - **Plans and checks hard questions:** for multi-step questions Seal first plans the steps, then answers (using the calculator for any maths), then checks its own answer and corrects it before replying. This is slower, so it only happens for questions that need it.
