@@ -216,7 +216,8 @@ def _call_model(settings: Settings, selected_model: str, messages: list[dict], *
     request = dict(
         model=selected_model,
         messages=messages,
-        options={"temperature": settings.temperature,
+        # Streamed calls are conversation (answers can vary); one-shot calls are exact work (extraction, planning).
+        options={"temperature": settings.chat_temperature if stream else settings.temperature,
                  "num_predict": MAX_TOKENS_THINKING if think else MAX_TOKENS_PLAIN},
         keep_alive=settings.ollama_keep_alive,
         think=think,

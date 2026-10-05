@@ -187,3 +187,61 @@ def test_forget_everything_also_clears_the_list(isolated_sealos):
     add_suggestions(fact("pet", "Bruno")["memories"])
     brain(None, [True]).chat("forget everything")
     assert load_suggestions() == []
+
+
+# "did you save it?" is answered from the files, never guessed by the model
+
+@pytest.mark.parametrize("message", ["did you saved it?", "did you save that", "have you remembered it?", "kya save kiya"])
+def test_saved_check_routing(message):
+    assert detect_intent(message) == "memory_saved_check"
+
+
+@pytest.mark.parametrize("message", ["did you save my file in the workspace", "did you remember to set the timer for pasta?"])
+def test_longer_questions_are_not_saved_checks(message):
+    assert detect_intent(message) != "memory_saved_check"
+
+
+def test_noticed_but_not_saved_says_so(isolated_sealos):
+    seal = brain(notice=True, suggester=lambda message: fact("exam_date", "12 October", "facts"))
+    seal.chat("my exam is on 12 October")
+    assert seal.chat("did you saved it?") == ('Not yet. I noted exam date: 12 October to ask you about. '
+                                              'Say "what did you notice" and I\'ll save it if you say yes.')
+
+
+def test_saved_after_remember(isolated_sealos):
+    seal = brain(fact("age", 18), [])
+    seal.chat("remember that my age is 18")
+    assert seal.chat("did you save it?") == "Yes, I saved age: 18."
+
+
+def test_nothing_saved(isolated_sealos):
+    seal = brain()
+    seal.chat("tell me a joke")
+    assert seal.chat("did you save that?") == "No, I didn't save anything from that. Say \"remember that ...\" and I will."
+
+
+def test_saved_check_mentions_noted_things_from_earlier(isolated_sealos):
+    add_suggestions(fact("exam_date", "12 October", "facts")["memories"], source_message="my exam is on 12 October")
+    seal = brain()
+    seal.chat("tell me a joke")
+    assert seal.chat("did you save it?").startswith("Nothing from your last message. I have noted exam date: 12 October, but")
+
+
+def test_noted_things_reach_the_model_marked_as_not_saved(isolated_sealos):
+    add_suggestions(fact("exam_date", "12 October", "facts")["memories"], source_message="my exam is on 12 October")
+    prompts = []
+    seal = Brain(generator=lambda prompt: prompts.append(prompt) or "Soon!", extractor=lambda _: {"memories": []})
+    seal.chat("when is the exam i told you about")
+    system = prompts[0][0]["content"]
+    assert "noted but have NOT saved yet" in system and '"exam_date": "12 October"' in system
+
+
+def test_asking_the_same_thing_again_hides_the_old_answer_and_asks_for_new_words(isolated_sealos):
+    prompts = []
+    seal = Brain(generator=lambda prompt: prompts.append(prompt) or f"Answer {len(prompts)}", extractor=lambda _: {"memories": []})
+    seal.chat("yk i am your creator?")
+    seal.chat("Yk I am your creator?")
+    second = prompts[1]
+    assert all("Answer 1" not in entry["content"] for entry in second)
+    assert "sent this same message 2 times" in second[0]["content"]
+    assert "same message" not in prompts[0][0]["content"]

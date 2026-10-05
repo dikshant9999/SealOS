@@ -1,4 +1,4 @@
-"""Remove habits the model keeps despite its instructions: "$" signs the user never used, **bold** markers
+"""Remove habits the model keeps despite its instructions: "$" signs the user never used, **bold** and *italic* markers, emojis
 (Seal's replies are meant to be spoken), and sign-offs such as "Let me know if you need anything else!" at the
 end of a reply.
 
@@ -19,6 +19,10 @@ _CURRENCY_WORDS = re.compile(r"\$|\b(?:dollars?|usd|bucks)\b", re.IGNORECASE)
 _DOLLAR_BEFORE_NUMBER = re.compile(r"\$(?=\d)")
 # "**" touching a word on one side is bold markup; "2 ** 3" (power) has spaces on both sides and stays.
 _BOLD = re.compile(r"\*\*(?=\S)|(?<=\S)\*\*")
+# A single "*" touching a word is *italic* markup; "2 * 3" and "2*3" (multiplication) stay.
+_ITALIC = re.compile(r"(?<![\s\d*])\*(?![\d*])|(?<![\d*])\*(?=[^\s\d*])")
+# Emojis cannot be spoken; feelings belong in the words.
+_EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]+")
 _HELD_TAIL = re.compile(r"(?:[.!?][\"')\]]*|\*{0,2}\$|\*{1,2})?$")
 
 
@@ -43,7 +47,8 @@ class ReplyCleaner:
         self._last = " "  # the last character passed on, so markup at a piece boundary is still recognised
 
     def _out(self, text: str) -> str:
-        text = _BOLD.sub("", self._last + text)[1:]
+        text = _ITALIC.sub("", _BOLD.sub("", self._last + text))[1:]
+        text = _EMOJI.sub("", text)
         if self.strip_dollars:
             text = _DOLLAR_BEFORE_NUMBER.sub("", text)
         if text.strip():

@@ -27,6 +27,7 @@ CONFIG_FILE_KEYS = {
     "ollama_health_timeout_seconds": "SEALOS_OLLAMA_HEALTH_TIMEOUT_SECONDS",
     "ollama_keep_alive": "SEALOS_OLLAMA_KEEP_ALIVE",
     "temperature": "SEALOS_TEMPERATURE",
+    "chat_temperature": "SEALOS_CHAT_TEMPERATURE",
     "web_search": "SEALOS_WEB_SEARCH",
     "timezone": "SEALOS_TIMEZONE",
     "user_id": "SEALOS_USER_ID",
@@ -56,10 +57,11 @@ class Settings:
     user_dir: Path
     timezone: str | None
     ollama_keep_alive: str
-    temperature: float
+    temperature: float  # for tool calls, memory extraction and other exact work
     log_timings: bool
     history_limit: int
     llm_timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS
+    chat_temperature: float = 0.7  # for streamed conversational replies, so the same question isn't answered word for word
     ollama_health_timeout_seconds: float = DEFAULT_OLLAMA_HEALTH_TIMEOUT_SECONDS
     ollama_host: str | None = None
     web_search_enabled: bool = True
@@ -227,6 +229,12 @@ def load_settings(*, base_dir: Path | None = None, environ: Mapping[str, str] | 
         raise ConfigurationError("SEALOS_TEMPERATURE must be a number.") from error
     if not 0 <= temperature <= 2:
         raise ConfigurationError("SEALOS_TEMPERATURE must be between 0 and 2.")
+    try:
+        chat_temperature = float(environment.get("SEALOS_CHAT_TEMPERATURE", "0.7"))
+    except ValueError as error:
+        raise ConfigurationError("SEALOS_CHAT_TEMPERATURE must be a number.") from error
+    if not 0 <= chat_temperature <= 2:
+        raise ConfigurationError("SEALOS_CHAT_TEMPERATURE must be between 0 and 2.")
     timezone = environment.get("SEALOS_TIMEZONE", "").strip() or None
     if timezone is not None:
         _validate_timezone(timezone)
@@ -244,6 +252,7 @@ def load_settings(*, base_dir: Path | None = None, environ: Mapping[str, str] | 
         timezone=timezone,
         ollama_keep_alive=environment.get("SEALOS_OLLAMA_KEEP_ALIVE", "5m").strip() or "5m",
         temperature=temperature,
+        chat_temperature=chat_temperature,
         log_timings=environment.get("SEALOS_LOG_TIMINGS", "").lower() in {"1", "true", "yes"},
         history_limit=history_limit,
         llm_timeout_seconds=_seconds(environment, "SEALOS_LLM_TIMEOUT_SECONDS", DEFAULT_LLM_TIMEOUT_SECONDS, 3600),

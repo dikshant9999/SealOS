@@ -73,3 +73,18 @@ def test_bold_markers_are_removed_but_multiplication_stays(size):
     assert streamed("It is 6 * 7 = 42.", "6 times 7", size) == "It is 6 * 7 = 42."
     assert streamed("Call __init__ first.", "x", size) == "Call __init__ first."
     assert streamed("2 ** 10 is 1024.", "2 to the power 10", size) == "2 ** 10 is 1024."
+
+
+@pytest.mark.parametrize("size", [1, 3, 100])
+def test_italic_markers_and_emojis_are_removed_but_multiplication_stays(size):
+    text = "He was in *The Goonies* too, haha \U0001F604. And 2 * 3 is 6, so is 2*3."
+    assert streamed(text, "tell me something funny", size).strip() == "He was in The Goonies too, haha . And 2 * 3 is 6, so is 2*3."
+
+
+def test_chat_replies_vary_but_exact_work_stays_steady(monkeypatch):
+    captured = []
+    monkeypatch.setattr(ollama_client, "chat", lambda **kwargs: captured.append(kwargs["options"]["temperature"]) or iter(()))
+    settings = ollama_client.load_settings()
+    ollama_client._call_model(settings, "m", [], think=False, stream=True)
+    ollama_client._call_model(settings, "m", [], think=False)
+    assert captured == [0.7, 0.2]

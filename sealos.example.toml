@@ -39,8 +39,11 @@
 # the other Hindi and Hinglish replies. Switching models takes a few seconds the first time each language comes up. Empty = main model only.
 # language_model = "llama3.1:8b"
 
-# Model creativity, 0 to 2.
+# Model creativity, 0 to 2, for exact work (tool calls, picking out facts to remember, planning).
 # temperature = 0.2
+
+# Model creativity, 0 to 2, for chat replies. Higher gives more varied, natural wording; lower repeats itself more.
+# chat_temperature = 0.7
 
 # Internet search for explicit requests ("search for ...", "look up ..."). true = on, false = off.
 # web_search = true

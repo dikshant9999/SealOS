@@ -78,7 +78,8 @@ timezone = "Asia/Kolkata"
 | `SEALOS_PLANNING` | `planning` | `auto` | Plan, answer and self-check hard questions before replying: `auto` only for multi-step questions, or `on` / `off`. Several times slower |
 | `SEALOS_LANGUAGE` | `language` | `auto` | Reply language: `auto` follows the language you write in, or a name such as `Hindi` |
 | `SEALOS_LANGUAGE_MODEL` | `language_model` | empty | Optional second Ollama model for Hindi and Hinglish messages, e.g. `llama3.1:8b`; the main model still reasons through hard ones |
-| `SEALOS_TEMPERATURE` | `temperature` | `0.2` | Model creativity (0–2) |
+| `SEALOS_TEMPERATURE` | `temperature` | `0.2` | Model creativity (0–2) for exact work: tool calls, picking out facts to remember, planning |
+| `SEALOS_CHAT_TEMPERATURE` | `chat_temperature` | `0.7` | Model creativity (0–2) for chat replies; higher gives more varied wording |
 | `SEALOS_WEB_SEARCH` | `web_search` | `on` | `off` / `false` disables all internet search |
 | `SEALOS_TOOL_PERMISSIONS` | `tool_permissions` | by risk | Per tool: `allow`, `ask` (Seal asks you first; a direct command counts as yes) or `block`. File: `tool_permissions = { web_search = "block" }`; environment: `web_search=block, stopwatch=ask`. By default lookups and timers are allowed and anything that sends data off your computer asks |
 | `SEALOS_WORKSPACE_DIR` | `workspace_dir` | `workspace` in your profile | The only folder the file tools (`list_files`, `read_file`) can read. They never write, and ask you before each use unless `tool_permissions` says otherwise |

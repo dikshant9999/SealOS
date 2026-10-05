@@ -38,7 +38,8 @@ WEB_SEARCH_DISABLED_REPLY = "Web search is turned off (SEALOS_WEB_SEARCH=off), s
 _INVISIBLE_INPUT_CHARACTERS = dict.fromkeys(map(ord, "\ufeff\u200b\u200c\u200d\u2060"))
 
 
-MEMORY_INTENTS = {"memory_list", "memory_explain", "memory_forget", "memory_forget_all", "memory_review"}
+MEMORY_INTENTS = {"memory_list", "memory_explain", "memory_forget", "memory_forget_all", "memory_review",
+                  "memory_saved_check"}
 # Used only to word yes/no questions about memory ("Seal wants to forget ... Allow? y/n").
 _MEMORY_QUESTION = Tool("memory_change", "Change saved memories.", lambda _: None, {"what": {"type": "string"}},
                         action=lambda arguments: arguments["what"])
@@ -47,6 +48,25 @@ RETURN_AFTER_SECONDS = 30 * 60
 # Ordinary messages that state something about the user, which might be worth remembering.
 _ABOUT_SELF = re.compile(r"\b(?:my|i am|i'm|im|i have|i've|i live|i work|i study|i like|i love|i hate|i play|i was born"
                          r"|mera|meri|mere|main|mujhe|mai)\b|मेरा|मेरी|मेरे|मैं|मुझे")
+
+
+REPEATED_QUESTION_NOTE = ("\n\nThe user has just sent this same message {times} times in a row. Do not give the same answer "
+                          "again: reply in completely new words, and you may notice lightly that they asked again.")
+
+
+def _without_repeats(context: list[dict], message: str) -> tuple[list[dict], int]:
+    """Drop earlier exchanges where the user sent this same message, and count them."""
+    kept, repeats, skip_reply = [], 0, False
+    for entry in context:
+        if entry.get("role") == "user" and _same(entry.get("content", ""), message):
+            repeats, skip_reply = repeats + 1, True
+            continue
+        if skip_reply and entry.get("role") == "assistant":
+            skip_reply = False
+            continue
+        skip_reply = False
+        kept.append(entry)
+    return kept, repeats
 
 
 def _same(a, b) -> bool:
@@ -252,6 +272,8 @@ class Brain:
                 reply = self._forget_everything(memory)
             elif intent == "memory_review":
                 reply = self._review_suggestions()
+            elif intent == "memory_saved_check":
+                reply = self._saved_check(history)
             else:
                 matches = memory_commands.find_memories(memory, message)
                 if not matches and _REFERS_BACK.search(message.lower()):
@@ -266,6 +288,28 @@ class Brain:
             logger.error("Memory command failed.", exc_info=True)
             return ChatResult("I couldn't open my memory right now, so nothing was changed.", intent, error="MemoryError")
         return self._record_exchange(message, reply, history, history_available, intent=intent)
+
+    def _saved_check(self, history: list[dict]) -> str:
+        """Say truthfully whether the user's previous message was saved, noted to ask about, or neither."""
+        last = next((entry["content"] for entry in reversed(history) if entry.get("role") == "user"), None)
+        if last is None:
+            return "I only save things when you ask, like: remember that my favourite game is chess."
+        saved = [f"{memory_commands.display_key(key)}: {memory_commands.show_value(record.get('value'))}"
+                 for keys in self.provenance_loader().values() if isinstance(keys, dict)
+                 for key, records in keys.items() for record in (records if isinstance(records, list) else [])
+                 if isinstance(record, dict) and record.get("message") == last]
+        if saved:
+            return f"Yes, I saved {'; '.join(saved)}."
+        noted = [f"{memory_commands.display_key(item['key'])}: {item['value']}"
+                 for item in self.suggestions_loader() if item.get("message") == last]
+        if noted:
+            return (f"Not yet. I noted {'; '.join(noted)} to ask you about. "
+                    "Say \"what did you notice\" and I'll save it if you say yes.")
+        waiting = [f"{memory_commands.display_key(item['key'])}: {item['value']}" for item in self.suggestions_loader()]
+        if waiting:
+            return (f"Nothing from your last message. I have noted {'; '.join(waiting)}, but that's not saved yet. "
+                    "Say \"what did you notice\" and I'll save it if you say yes.")
+        return "No, I didn't save anything from that. Say \"remember that ...\" and I will."
 
     def _ask(self, what: str) -> bool:
         return self.confirm is not None and bool(self.confirm(_MEMORY_QUESTION, {"what": what}))
@@ -546,8 +590,16 @@ class Brain:
             web_context = build_web_context(results)
         else:
             web_context = None
-        prompt = self._timed("prompt_build", lambda: build_prompt(relevant_memory, select_context(history, message), message, web_context,
-                                                                     self.reply_language))
+        try:
+            noted = self.suggestions_loader()
+        except OSError:
+            noted = []
+        context, asked_before = _without_repeats(select_context(history, message), message)
+        prompt = self._timed("prompt_build", lambda: build_prompt(relevant_memory, context, message, web_context,
+                                                                     self.reply_language, noted))
+        if asked_before:
+            # A small model copies its earlier answer word for word when it can see it; this keeps replies fresh.
+            prompt[0] = {**prompt[0], "content": prompt[0]["content"] + REPEATED_QUESTION_NOTE.format(times=asked_before + 1)}
         think = needs_deep_thinking(message)
         delivered, tools_used, revised = [], [], []
         cleaner = ReplyCleaner(message)

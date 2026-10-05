@@ -62,11 +62,20 @@ _MEMORY_REVIEW = re.compile(
     r"|\bwhat do you want to (?:save|remember)\b|\bkya notice kiya\b|\bkya (?:save|yaad) karna hai\b"
 )
 
+# "Did you save it?": answered from the memory files, so Seal never claims a save that didn't happen.
+_MEMORY_SAVED_CHECK = re.compile(
+    r"^(?:so |and |ok(?:ay)?,? )?(?:did|have|had) you (?:save|saved|remember|remembered|store|stored|note|noted)"
+    r"(?: (?:it|that|this|them|those))?(?: (?:down|in (?:your )?memory))?\W*$"
+    r"|^(?:(?:kya )?(?:tumne |aapne )?(?:save|yaad) (?:kiya|kar liya|rakha|rakh liya)(?: kya)?)\W*$"
+)
+
 
 def memory_command(text: str) -> str | None:
     """The memory request a message makes ('memory_list', 'memory_explain', 'memory_forget', 'memory_forget_all',
-    'memory_correct', 'memory_review'), or None."""
+    'memory_correct', 'memory_review', 'memory_saved_check'), or None."""
     text = text.lower().strip()
+    if _MEMORY_SAVED_CHECK.search(text):
+        return "memory_saved_check"
     if _MEMORY_REVIEW.search(text):
         return "memory_review"
     if _MEMORY_CORRECT.search(text) and not text.endswith("?"):

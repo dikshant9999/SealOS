@@ -59,3 +59,9 @@ def test_brain_sends_the_rule_to_the_model(isolated_sealos, monkeypatch):
     monkeypatch.setattr(ollama_client, "chat", chat)
     result = Brain(extractor=lambda _: {"memories": []}).respond("what is my sister's name", on_text=lambda _: None)
     assert ABOUT_USER in prompts[0] and result.text == "I don't know your sister's name yet."
+
+
+def test_seal_talks_like_a_friend_but_stays_honest_about_being_an_ai():
+    assert "warm, helpful friend" in SYSTEM_PROMPT and "laugh along" in SYSTEM_PROMPT and "encourage them" in SYSTEM_PROMPT
+    assert 'Never say "As an AI"' in SYSTEM_PROMPT and "like JARVIS" in SYSTEM_PROMPT
+    assert "sincerely asks whether you are human or an AI, say honestly" in SYSTEM_PROMPT
