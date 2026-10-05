@@ -4,6 +4,8 @@ import re
 from datetime import datetime
 from typing import Any
 
+from core.phrases import say, things
+
 MemoryEntry = tuple[str, str, Any]
 
 _SPELLINGS = {"favourite": "favorite", "colour": "color", "favourites": "favorite", "fav": "favorite"}
@@ -58,14 +60,13 @@ def find_memories(memory: dict, text: str) -> list[MemoryEntry]:
     return found
 
 
-def list_reply(memory: dict) -> str:
+def list_reply(memory: dict, style: str | None = None) -> str:
     entries = all_entries(memory)
     if not entries:
-        return "I don't have anything saved about you yet. Say \"remember that ...\" to save something."
+        return say("list_empty", style)
     lines = [f"- {display_key(key)}: {show_value(value)}" for _category, key, value in entries]
-    count = f"{len(entries)} thing{'s' if len(entries) != 1 else ''}"
-    return ("Here's what I remember about you:\n" + "\n".join(lines) +
-            f"\n\nThat's {count}. Say \"how do you know ...\" to see where one came from, or \"forget ...\" to remove it.")
+    return (say("list_header", style) + "\n" + "\n".join(lines) + "\n\n"
+            + say("list_footer", style, count=len(entries), things=things(len(entries))))
 
 
 def _when(saved_at: str | None) -> str | None:
@@ -76,10 +77,9 @@ def _when(saved_at: str | None) -> str | None:
     return f"{moment.day} {moment.strftime('%B %Y')}"
 
 
-def explain_reply(memory: dict, provenance: dict, matches: list[MemoryEntry]) -> str:
+def explain_reply(memory: dict, provenance: dict, matches: list[MemoryEntry], style: str | None = None) -> str:
     if not matches:
-        return ("I don't have that saved in my memory. If I said it, it came from our conversation or from what my model "
-                "learned in training, and it could be wrong.")
+        return say("explain_not_saved", style)
     parts = []
     for category, key, value in matches:
         shown = show_value(memory[category][key] if value is None else value)
@@ -87,17 +87,24 @@ def explain_reply(memory: dict, provenance: dict, matches: list[MemoryEntry]) ->
                    if value is None or record.get("value") in (None, value)] or [{"source": "unknown"}]
         record = records[-1]
         if record.get("source") == "unknown":
-            parts.append(f"I saved your {display_key(key)} ({shown}) before I started recording where memories come from, "
-                         "so I can't tell you when.")
+            parts.append(say("explain_unknown", style, name=display_key(key), value=shown))
             continue
         when = _when(record.get("saved_at"))
-        said = f" because you said: \"{record['message']}\"" if record.get("message") else " because you asked me to"
-        parts.append(f"I saved your {display_key(key)} ({shown}){f' on {when}' if when else ''}{said}.")
+        when = say("explain_when", style, date=when) if when else ""
+        if record.get("message"):
+            parts.append(say("explain_said", style, name=display_key(key), value=shown, when=when, message=record["message"]))
+        else:
+            parts.append(say("explain_asked", style, name=display_key(key), value=shown, when=when))
     return "\n".join(parts)
+
+
+def describe_items(memory: dict, matches: list[MemoryEntry], style: str | None = None) -> str:
+    """'your favourite game (chess) and your age (17)', in the reply style."""
+    items = [say("forget_item", style, name=display_key(key), value=show_value(memory[category][key] if value is None else value))
+             for category, key, value in matches]
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + say("and", style) + items[-1]
 
 
 def forget_description(memory: dict, matches: list[MemoryEntry]) -> str:
     """Words for the yes/no question, e.g. 'forget your favourite game (chess)'."""
-    items = [f"your {display_key(key)} ({show_value(memory[category][key] if value is None else value)})"
-             for category, key, value in matches]
-    return "forget " + (items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1])
+    return "forget " + describe_items(memory, matches)

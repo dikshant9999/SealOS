@@ -1,0 +1,178 @@
+"""Seal's fixed replies (memory, lessons, chat search) in English, Hinglish and Hindi (Devanagari).
+
+These replies are written by Seal itself, not the model, so they are translated here. The reply style comes from
+the user's message (core.prompt_builder.detect_reply_style): None for English, "hinglish" or "devanagari".
+"""
+
+PHRASES = {
+    # Saving and correcting memories
+    "got_it": ("Got it. I'll remember {facts}.",
+               "Theek hai, yaad rakhunga: {facts}.",
+               "ठीक है, याद रखूँगा: {facts}।"),
+    "already_knew": ("I already knew your {name} is {value}.",
+                     "Mujhe pehle se pata hai ki tumhara {name} {value} hai.",
+                     "मुझे पहले से पता है कि तुम्हारा {name} {value} है।"),
+    "updated": ("Updated your {name}: {value} (was {old}).",
+                "Tumhara {name} badal diya: {value} (pehle {old} tha).",
+                "तुम्हारा {name} बदल दिया: {value} (पहले {old} था)।"),
+    "kept": ("Okay, I kept your {name} as {old}.",
+             "Theek hai, tumhara {name} {old} hi rakha hai.",
+             "ठीक है, तुम्हारा {name} {old} ही रखा है।"),
+    "clash_queued": ("You told me before that your {name} is {old}. I'll ask you later whether {value} should replace it.",
+                     "Tumne pehle bataya tha ki tumhara {name} {old} hai. Baad mein poochunga ki kya {value} uski jagah le.",
+                     "तुमने पहले बताया था कि तुम्हारा {name} {old} है। बाद में पूछूँगा कि क्या {value} उसकी जगह ले।"),
+    "nothing_to_remember": ("I couldn't find a clear fact to remember in that. Try something like: remember that my favourite game is chess.",
+                            "Isme yaad rakhne layak koi saaf baat nahi mili. Aise bolo: yaad rakhna ki mera favourite game chess hai.",
+                            "इसमें याद रखने लायक कोई साफ़ बात नहीं मिली। ऐसे बोलो: याद रखना कि मेरा पसंदीदा खेल शतरंज है।"),
+    "save_failed": ("I couldn't save that to memory right now, so I won't remember it.",
+                    "Abhi ise memory mein save nahi kar paaya, isliye ye yaad nahi rahega.",
+                    "अभी इसे मेमोरी में सेव नहीं कर पाया, इसलिए यह याद नहीं रहेगा।"),
+    "memory_error": ("I couldn't open my memory right now, so nothing was changed.",
+                     "Abhi memory khul nahi paayi, isliye kuch nahi badla.",
+                     "अभी मेमोरी खुल नहीं पाई, इसलिए कुछ नहीं बदला।"),
+    # Listing and explaining memories
+    "list_empty": ("I don't have anything saved about you yet. Say \"remember that ...\" to save something.",
+                   "Abhi tumhare baare mein kuch save nahi hai. Kuch save karna ho toh bolo \"yaad rakhna ki ...\".",
+                   "अभी तुम्हारे बारे में कुछ सेव नहीं है। कुछ सेव करना हो तो बोलो \"याद रखना कि ...\"।"),
+    "list_header": ("Here's what I remember about you:",
+                    "Mujhe tumhare baare mein ye yaad hai:",
+                    "मुझे तुम्हारे बारे में यह याद है:"),
+    "list_footer": ("That's {count} {things}. Say \"how do you know ...\" to see where one came from, or \"forget ...\" to remove it.",
+                    "Kul {count} cheezein. Kahan se pata chala, ye dekhne ke liye \"tumhe kaise pata ...\" bolo, ya hatane ke liye \"... bhool jao\".",
+                    "कुल {count} चीज़ें। कहाँ से पता चला, यह देखने के लिए \"तुम्हें कैसे पता ...\" बोलो, या हटाने के लिए \"... भूल जाओ\"।"),
+    "explain_not_saved": ("I don't have that saved in my memory. If I said it, it came from our conversation or from what my model "
+                          "learned in training, and it could be wrong.",
+                          "Ye meri memory mein save nahi hai. Agar maine kaha tha, toh wo hamari baat-cheet se ya model ki training se aaya, "
+                          "aur galat bhi ho sakta hai.",
+                          "यह मेरी मेमोरी में सेव नहीं है। अगर मैंने कहा था, तो वह हमारी बातचीत से या मॉडल की ट्रेनिंग से आया, "
+                          "और गलत भी हो सकता है।"),
+    "explain_unknown": ("I saved your {name} ({value}) before I started recording where memories come from, so I can't tell you when.",
+                        "Tumhara {name} ({value}) maine tab save kiya tha jab main ye record nahi karta tha ki baat kahan se aayi, "
+                        "isliye kab ka hai ye nahi bata sakta.",
+                        "तुम्हारा {name} ({value}) मैंने तब सेव किया था जब मैं यह रिकॉर्ड नहीं करता था कि बात कहाँ से आई, "
+                        "इसलिए कब का है यह नहीं बता सकता।"),
+    "explain_said": ("I saved your {name} ({value}){when} because you said: \"{message}\".",
+                     "Tumhara {name} ({value}) maine{when} save kiya kyunki tumne kaha tha: \"{message}\".",
+                     "तुम्हारा {name} ({value}) मैंने{when} सेव किया क्योंकि तुमने कहा था: \"{message}\"।"),
+    "explain_asked": ("I saved your {name} ({value}){when} because you asked me to.",
+                      "Tumhara {name} ({value}) maine{when} save kiya kyunki tumne kaha tha.",
+                      "तुम्हारा {name} ({value}) मैंने{when} सेव किया क्योंकि तुमने कहा था।"),
+    "explain_when": (" on {date}", " {date} ko", " {date} को"),
+    # Forgetting
+    "forget_none": ("I don't have anything saved about that. Say \"what do you remember about me\" to see the list.",
+                    "Iske baare mein kuch save nahi hai. Poori list ke liye bolo \"tumhe kya yaad hai\".",
+                    "इसके बारे में कुछ सेव नहीं है। पूरी सूची के लिए बोलो \"तुम्हें क्या याद है\"।"),
+    "forget_too_many": ("That matches a lot of my memories. Tell me which one, like: forget my favourite game.",
+                        "Ye bahut saari yaadon se milta hai. Batao kaunsi, jaise: mera favourite game bhool jao.",
+                        "यह बहुत सारी यादों से मिलता है। बताओ कौन सी, जैसे: मेरा पसंदीदा खेल भूल जाओ।"),
+    "forget_kept": ("Okay, I'll keep it.", "Theek hai, rehne deta hoon.", "ठीक है, रहने देता हूँ।"),
+    "need_to_ask": ("I need to ask you before forgetting anything, so I kept it.",
+                    "Kuch bhoolne se pehle mujhe tumse poochna padta hai, isliye rehne diya.",
+                    "कुछ भूलने से पहले मुझे तुमसे पूछना पड़ता है, इसलिए रहने दिया।"),
+    "forget_done": ("Done. I've forgotten {items}.", "Ho gaya. Maine {items} bhula diya.", "हो गया। मैंने {items} भुला दिया।"),
+    "forget_item": ("your {name} ({value})", "tumhara {name} ({value})", "तुम्हारा {name} ({value})"),
+    "and": (" and ", " aur ", " और "),
+    "forget_all_empty": ("I don't have anything saved about you, so there's nothing to forget.",
+                         "Tumhare baare mein kuch save hi nahi hai, toh bhoolne ko kuch nahi.",
+                         "तुम्हारे बारे में कुछ सेव ही नहीं है, तो भूलने को कुछ नहीं।"),
+    "forget_all_kept": ("Okay, I'll keep everything.", "Theek hai, sab kuch rehne deta hoon.", "ठीक है, सब कुछ रहने देता हूँ।"),
+    "forget_all_done": ("Done. I've forgotten all {count} {things} I remembered about you.",
+                        "Ho gaya. Tumhare baare mein yaad saari {count} cheezein bhula di.",
+                        "हो गया। तुम्हारे बारे में याद सारी {count} चीज़ें भुला दीं।"),
+    # Things Seal noticed ("to ask" list)
+    "review_empty": ("I haven't noticed anything new to ask you about.",
+                     "Poochne layak kuch naya notice nahi kiya.",
+                     "पूछने लायक कुछ नया नोटिस नहीं किया।"),
+    "review_need_ask": ("I noticed {count} {things}, but I can only save them after asking you.",
+                        "Maine {count} cheezein notice ki hain, par tumse pooche bina save nahi kar sakta.",
+                        "मैंने {count} चीज़ें नोटिस की हैं, पर तुमसे पूछे बिना सेव नहीं कर सकता।"),
+    "review_saved": ("Saved {items}.", "Save kar liya: {items}.", "सेव कर लिया: {items}।"),
+    "review_nothing_saved": ("I didn't save anything.", "Kuch save nahi kiya.", "कुछ सेव नहीं किया।"),
+    "review_deleted": ("I deleted the {count} you said no to.",
+                       "Jin {count} ke liye tumne mana kiya, wo hata diye.",
+                       "जिन {count} के लिए तुमने मना किया, वे हटा दिए।"),
+    "pending_note": ("I noticed {count} {things} you might want me to remember. Say \"what did you notice\" to go through them.",
+                     "Maine {count} cheezein notice ki hain jo shayad tum yaad rakhwana chaho. Dekhne ke liye bolo \"kya notice kiya\".",
+                     "मैंने {count} चीज़ें नोटिस की हैं जो शायद तुम याद रखवाना चाहो। देखने के लिए बोलो \"क्या नोटिस किया\"।"),
+    # "Did you save it?"
+    "check_first": ("I only save things when you ask, like: remember that my favourite game is chess.",
+                    "Main tabhi save karta hoon jab tum kaho, jaise: yaad rakhna ki mera favourite game chess hai.",
+                    "मैं तभी सेव करता हूँ जब तुम कहो, जैसे: याद रखना कि मेरा पसंदीदा खेल शतरंज है।"),
+    "check_saved": ("Yes, I saved {items}.", "Haan, save kar liya: {items}.", "हाँ, सेव कर लिया: {items}।"),
+    "check_noted": ("Not yet. I noted {items} to ask you about. Say \"what did you notice\" and I'll save it if you say yes.",
+                    "Abhi nahi. Maine {items} note kiya hai, poochne ke liye. \"kya notice kiya\" bolo, haan kahoge toh save kar dunga.",
+                    "अभी नहीं। मैंने {items} नोट किया है, पूछने के लिए। \"क्या नोटिस किया\" बोलो, हाँ कहोगे तो सेव कर दूँगा।"),
+    "check_waiting": ("Nothing from your last message. I have noted {items}, but that's not saved yet. "
+                      "Say \"what did you notice\" and I'll save it if you say yes.",
+                      "Pichle message se kuch nahi. Maine {items} note kiya hai, par wo abhi save nahi hai. "
+                      "\"kya notice kiya\" bolo, haan kahoge toh save kar dunga.",
+                      "पिछले मैसेज से कुछ नहीं। मैंने {items} नोट किया है, पर वह अभी सेव नहीं है। "
+                      "\"क्या नोटिस किया\" बोलो, हाँ कहोगे तो सेव कर दूँगा।"),
+    "check_nothing": ("No, I didn't save anything from that. Say \"remember that ...\" and I will.",
+                      "Nahi, usme se kuch save nahi kiya. \"yaad rakhna ki ...\" bolo, toh kar dunga.",
+                      "नहीं, उसमें से कुछ सेव नहीं किया। \"याद रखना कि ...\" बोलो, तो कर दूँगा।"),
+    # Lessons from corrections
+    "lesson_kept": ("Thanks for correcting me. I'll remember that next time.",
+                    "Sudhaarne ke liye shukriya. Agli baar yaad rakhunga.",
+                    "सुधारने के लिए शुक्रिया। अगली बार याद रखूँगा।"),
+    "lesson_declined": ("Okay, I won't keep that as a lesson.",
+                        "Theek hai, ise sabak ki tarah nahi rakhunga.",
+                        "ठीक है, इसे सबक की तरह नहीं रखूँगा।"),
+    "lesson_queued": ("I'll ask you later whether to keep that as a lesson.",
+                      "Baad mein poochunga ki ise sabak ki tarah rakhun ya nahi.",
+                      "बाद में पूछूँगा कि इसे सबक की तरह रखूँ या नहीं।"),
+    "lessons_empty": ("I haven't learned any lessons yet. When I get something wrong, correct me and I'll ask to keep the lesson.",
+                      "Abhi tak koi sabak nahi seekha. Jab main galti karun, mujhe sudhaar dena, main sabak rakhne ka poochunga.",
+                      "अभी तक कोई सबक नहीं सीखा। जब मैं गलती करूँ, मुझे सुधार देना, मैं सबक रखने का पूछूँगा।"),
+    "lessons_header": ("Here's what I've learned from your corrections:",
+                       "Tumhare sudhaar se maine ye seekha hai:",
+                       "तुम्हारे सुधार से मैंने यह सीखा है:"),
+    "lessons_footer": ("That's {count} {lessons}. Say \"forget the lesson about ...\" to remove one.",
+                       "Kul {count} sabak. Koi hatana ho toh bolo \"... wala sabak bhool jao\".",
+                       "कुल {count} सबक। कोई हटाना हो तो बोलो \"... वाला सबक भूल जाओ\"।"),
+    "lesson_forget_none": ("I don't have a lesson about that. Say \"what have you learned\" to see them.",
+                           "Iske baare mein koi sabak nahi hai. Saare dekhne ke liye bolo \"kya seekha\".",
+                           "इसके बारे में कोई सबक नहीं है। सारे देखने के लिए बोलो \"क्या सीखा\"।"),
+    "lesson_forget_done": ("Done. I've forgotten {count} {lessons}.",
+                           "Ho gaya. {count} sabak bhula diye.",
+                           "हो गया। {count} सबक भुला दिए।"),
+    # Searching old chats
+    "search_no_topic": ("What should I look for? For example: what did I say about pizza last week?",
+                        "Kya dhoondun? Jaise: maine pichle hafte pizza ke baare mein kya kaha tha?",
+                        "क्या ढूँढूँ? जैसे: मैंने पिछले हफ़्ते पिज़्ज़ा के बारे में क्या कहा था?"),
+    "search_none": ("I couldn't find anything about {topic} in our past chats{period}.",
+                    "Hamari purani baaton mein {topic} ke baare mein kuch nahi mila{period}.",
+                    "हमारी पुरानी बातों में {topic} के बारे में कुछ नहीं मिला{period}।"),
+    "search_period": (" from {period}", " ({period})", " ({period})"),
+    "search_failed": ("I couldn't open our old chats right now.",
+                      "Abhi purani baatein khul nahi paayi.",
+                      "अभी पुरानी बातें खुल नहीं पाईं।"),
+    # Yes/no questions ("Seal wants to ... Allow? y/n" in English)
+    "ask_replace": (None, "Tumhara {name} ({old}) badal kar {value} kar doon?", "तुम्हारा {name} ({old}) बदलकर {value} कर दूँ?"),
+    "ask_replace_both": (None, "Tumhara {name} ({old}) hata kar sirf {value} rakhun? (nahi = dono rakhunga)",
+                         "तुम्हारा {name} ({old}) हटाकर सिर्फ़ {value} रखूँ? (नहीं = दोनों रखूँगा)"),
+    "ask_remember": (None, "Yaad rakhun ki tumhara {name} {value} hai?{noticed}", "याद रखूँ कि तुम्हारा {name} {value} है?{noticed}"),
+    "ask_noticed_from": (None, " (tumne kaha tha: \"{message}\")", " (तुमने कहा था: \"{message}\")"),
+    "ask_forget": (None, "{items} bhool jaun?", "{items} भूल जाऊँ?"),
+    "ask_forget_all": (None, "Tumhare baare mein yaad sab kuch ({count} cheezein) bhool jaun?",
+                       "तुम्हारे बारे में याद सब कुछ ({count} चीज़ें) भूल जाऊँ?"),
+    "ask_keep_lesson": (None, "Ye sabak agli baar ke liye rakhun: \"{lesson}\"?", "यह सबक अगली बार के लिए रखूँ: \"{lesson}\"?"),
+    "ask_forget_lessons": (None, "Ye sabak bhool jaun: {lessons}?", "यह सबक भूल जाऊँ: {lessons}?"),
+}
+
+_STYLE_INDEX = {None: 0, "hinglish": 1, "devanagari": 2}
+
+
+def say(key: str, style: str | None = None, **values) -> str | None:
+    """The phrase in the given reply style, filled in. Falls back to English; None if there is no such phrase."""
+    options = PHRASES[key]
+    text = options[_STYLE_INDEX.get(style, 0)] or options[0]
+    return None if text is None else text.format(**values)
+
+
+def things(count: int, style: str | None = None) -> str:
+    return ("thing" if count == 1 else "things") if style is None else ""
+
+
+def lessons_word(count: int) -> str:
+    return "lesson" if count == 1 else "lessons"

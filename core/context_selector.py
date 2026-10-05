@@ -11,7 +11,8 @@ def select_context(history: list[dict], message: str, max_messages: int = 6, max
     """
     if not history:
         return []
-    selected = list(history[-max_messages:])
+    # Only role and text go to the model; other fields (such as when a message was sent) stay in the saved history.
+    selected = [{"role": item.get("role"), "content": item.get("content", "")} for item in history[-max_messages:]]
     while len(selected) > 2 and sum(len(item.get("content", "")) for item in selected) > max_chars:
         selected.pop(0)
     return selected

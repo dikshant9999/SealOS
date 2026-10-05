@@ -2,6 +2,8 @@
 
 import re
 
+from core.chat_search import is_chat_search
+
 # Web search is used only when the user explicitly asks for it, so personal messages stay local.
 _SEARCH_COMMAND = re.compile(
     r"^(?:(?:hey |ok |okay )?seal[, ]+)?(?:please |can you |could you |would you |will you )?"
@@ -55,11 +57,13 @@ _MEMORY_CORRECT = re.compile(
     r"^(?:(?:actually|no|nope|nah|wrong|correction|sorry)[,.!]*\s+)+(?:my|i am|i'm|i live|mera|meri|mere|main)\b"
     r"|^(?:please )?(?:change|update|correct|fix) my \w+(?: \w+)? (?:to|is)\b"
     r"|^(?:nahi|galat)[,.!]*\s+(?:mera|meri|mere|main)\b"
+    r"|^(?:नहीं|गलत|ग़लत)[,.!।]*\s+(?:मेरा|मेरी|मेरे|मैं)"
 )
 # Going through the things Seal noticed and wants to ask about.
 _MEMORY_REVIEW = re.compile(
     r"\bwhat (?:did|have) you (?:notice|noticed)\b|\b(?:review|show|check)(?: me)?(?: your| the| my)? (?:suggestions|suggested memories|noticed things)\b"
     r"|\bwhat do you want to (?:save|remember)\b|\bkya notice kiya\b|\bkya (?:save|yaad) karna hai\b"
+    r"|क्या नोटिस किया|क्या (?:सेव|याद) करना है"
 )
 
 # "Did you save it?": answered from the memory files, so Seal never claims a save that didn't happen.
@@ -67,17 +71,31 @@ _MEMORY_SAVED_CHECK = re.compile(
     r"^(?:so |and |ok(?:ay)?,? )?(?:did|have|had) you (?:save|saved|remember|remembered|store|stored|note|noted)"
     r"(?: (?:it|that|this|them|those))?(?: (?:down|in (?:your )?memory))?\W*$"
     r"|^(?:(?:kya )?(?:tumne |aapne )?(?:save|yaad) (?:kiya|kar liya|rakha|rakh liya)(?: kya)?)\W*$"
+    r"|^(?:क्या )?(?:तुमने |आपने )?(?:सेव|याद) (?:किया|कर लिया|रखा|रख लिया)(?: क्या)?[?।!\s]*$"
+)
+# Lessons Seal learned from the user's corrections of its answers.
+_LESSONS_LIST = re.compile(
+    r"\bwhat (?:have|did) you learn(?:ed|t)?\b(?! about me)|\b(?:show|list|tell)(?: me)?(?: all)?(?: of)?(?: your| my| the)? lessons\b"
+    r"|\bwhat lessons\b|\bkya (?:kya )?seekha\b|\bsabak (?:dikhao|batao)\b|क्या (?:क्या )?सीखा|सबक (?:दिखाओ|बताओ)"
+)
+_LESSON_FORGET = re.compile(
+    r"\b(?:forget|delete|remove|erase)\b.*\blessons?\b|\blessons?\b.*\b(?:forget|delete|remove|erase)\b"
+    r"|\bsabak\b.*\bbh(?:oo|u)l ja|सबक.*भूल जा"
 )
 
 
 def memory_command(text: str) -> str | None:
     """The memory request a message makes ('memory_list', 'memory_explain', 'memory_forget', 'memory_forget_all',
-    'memory_correct', 'memory_review', 'memory_saved_check'), or None."""
+    'memory_correct', 'memory_review', 'memory_saved_check', 'lessons_list', 'lesson_forget'), or None."""
     text = text.lower().strip()
     if _MEMORY_SAVED_CHECK.search(text):
         return "memory_saved_check"
     if _MEMORY_REVIEW.search(text):
         return "memory_review"
+    if _LESSON_FORGET.search(text):
+        return "lesson_forget"
+    if _LESSONS_LIST.search(text):
+        return "lessons_list"
     if _MEMORY_CORRECT.search(text) and not text.endswith("?"):
         return "memory_correct"
     if _MEMORY_FORGET.search(text):
@@ -249,6 +267,8 @@ def detect_intent(message: str) -> str:
         return "clock_date"
     if re.search(r"\b(what('?s| is)|tell me) (the )?(current )?time\b|\bwhat time is it\b|\btime now\b", text):
         return "world_time_unsupported" if _WORLD_TIME.search(text) else "clock_time"
+    if is_chat_search(text):
+        return "chat_search"
     if command := memory_command(text):
         return command
     if is_remember_request(text):

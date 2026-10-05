@@ -73,7 +73,9 @@ class Tool:
     risk: str = "read"
     action: Callable[[dict], str] | None = None  # what running it would do, in words, for permission questions
     label: str = ""  # short name shown to the user ("calculator"); defaults to the tool name
-    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
+    # None runs the tool in the caller's thread with no limit: only for Seal's own steps that may stop to ask the user
+    # a yes/no question (memory), never for tools the model can call.
+    timeout_seconds: float | None = DEFAULT_TIMEOUT_SECONDS
     isolated: bool = False  # run in a separate, killable process; ``run`` must then be a module-level function
 
     def describe(self, arguments: dict) -> str:
@@ -139,6 +141,8 @@ def _check_arguments(tool: Tool, arguments: dict) -> dict:
 def _run_with_time_limit(tool: Tool, arguments: dict) -> Any:
     """Run the tool, giving up after its time limit. Isolated tools run in a separate process that is killed;
     others run in a background thread that is abandoned (it cannot be stopped, so only quick, local tools run this way)."""
+    if tool.timeout_seconds is None:
+        return tool.run(arguments)
     if tool.isolated:
         try:
             return sandbox.run_isolated(tool.run, arguments, tool.timeout_seconds)
@@ -178,6 +182,8 @@ class ToolRegistry:
             raise ValueError(f"A tool called {tool.name!r} is already registered.")
         if tool.risk not in DEFAULT_POLICY:
             raise ValueError(f"Unknown risk level {tool.risk!r} for tool {tool.name!r}.")
+        if tool.timeout_seconds is None and tool.offered_to_model:
+            raise ValueError(f"Tool {tool.name!r} has no time limit, so it cannot be offered to the model.")
         self._tools[tool.name] = tool
 
     def set_policies(self, policies: dict[str, str]) -> None:

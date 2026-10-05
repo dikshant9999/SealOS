@@ -231,7 +231,8 @@ def test_brain_streams_and_saves_the_full_answer(isolated_sealos, monkeypatch):
     shown = []
     result = Brain(extractor=lambda _: {"memories": []}).respond("hi", on_text=shown.append)
     assert shown[0] == "Hello " and "".join(shown) == "Hello there." and result.streamed and result.text == "Hello there."
-    assert manager.load_history()[-1] == {"role": "assistant", "content": "Hello there."}
+    saved = manager.load_history()[-1]
+    assert {"role": saved["role"], "content": saved["content"]} == {"role": "assistant", "content": "Hello there."} and saved["at"]
 
 
 def test_brain_stream_failure_is_reported_and_not_saved(isolated_sealos, monkeypatch):

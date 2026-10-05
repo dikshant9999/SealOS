@@ -385,12 +385,15 @@ def forget_memories(entries: list[tuple[str, str, Any]]) -> list[tuple[str, str,
 
 
 def forget_all_memories() -> int:
-    """Delete every memory, including memory safety copies in recovery/. Returns how many memories there were."""
+    """Delete every memory, noticed fact and lesson, including memory safety copies in recovery/.
+    Returns how many memories there were."""
     _, memory_path = profile_paths()
     count = sum(len(values) for values in load_memory().values())
     save_memory({}, {})
     if _suggestions_path().exists():
         save_suggestions([])
+    if _lessons_path().exists():
+        save_lessons([])
     recovery_dir = memory_path.parent / RECOVERY_DIR_NAME
     for copy in recovery_dir.glob(f"{memory_path.name}.*") if recovery_dir.is_dir() else []:
         try:
@@ -467,7 +470,60 @@ def add_suggestions(items: list[dict[str, Any]], *, source_message: str | None =
                  "noticed_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
         if source_message is not None:
             entry["message"] = source_message
+        if isinstance(item.get("question"), str):
+            entry["question"] = item["question"]  # the question a correction was about (lessons)
         added.append(entry)
     if added:
         save_suggestions(queued + added)
     return added
+
+
+# Lessons Seal learned from the user's corrections of its answers ("no, it was Lord's"), saved only on the user's yes.
+LESSONS_FILE_NAME = "lessons.json"
+LESSONS_SCHEMA_VERSION = 1
+MAX_LESSONS = 200
+
+
+def _lessons_path() -> Path:
+    return load_settings().user_dir / LESSONS_FILE_NAME
+
+
+def load_lessons() -> list[dict[str, Any]]:
+    path = _lessons_path()
+    raw = _load_json(path)
+    if raw is _MISSING:
+        return []
+    if not (isinstance(raw, dict) and "schema_version" in raw and isinstance(raw.get("lessons"), list)):
+        _quarantine(path, "unrecognised lessons structure")
+        return []
+    if _envelope_version(path, raw, LESSONS_SCHEMA_VERSION) is None:
+        return []
+    return [item for item in raw["lessons"] if isinstance(item, dict) and isinstance(item.get("lesson"), str) and item["lesson"].strip()]
+
+
+def save_lessons(lessons: list[dict[str, Any]]) -> None:
+    _save_json(_lessons_path(), {"schema_version": LESSONS_SCHEMA_VERSION, "lessons": lessons[-MAX_LESSONS:]})
+
+
+def add_lesson(lesson: str, *, question: str | None = None, correction: str | None = None) -> dict[str, Any] | None:
+    """Save a lesson unless the same one is already saved. Returns the saved entry, or None for a repeat."""
+    lessons = load_lessons()
+    if any(item["lesson"].strip().lower() == lesson.strip().lower() for item in lessons):
+        return None
+    entry = {"lesson": lesson.strip(), "saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    if question:
+        entry["question"] = question
+    if correction:
+        entry["correction"] = correction
+    save_lessons([*lessons, entry])
+    return entry
+
+
+def forget_lessons(chosen: list[dict[str, Any]]) -> int:
+    """Delete the given lessons (matched by their text). Returns how many were deleted."""
+    texts = {item["lesson"] for item in chosen}
+    lessons = load_lessons()
+    kept = [item for item in lessons if item["lesson"] not in texts]
+    if len(kept) != len(lessons):
+        save_lessons(kept)
+    return len(lessons) - len(kept)

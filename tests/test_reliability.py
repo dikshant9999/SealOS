@@ -21,6 +21,11 @@ from llm.ollama_client import (
 from memory import manager
 
 
+
+def texts(history):
+    """History without the time each message was sent."""
+    return [{"role": entry["role"], "content": entry["content"]} for entry in history]
+
 def quiet_brain(**overrides):
     defaults = dict(generator=lambda _: "Reply.", extractor=lambda _: {"memories": []}, memory_loader=lambda: {},
                     memory_saver=lambda _: None, searcher=lambda _: [])
@@ -58,7 +63,7 @@ def test_history_saves_normally_after_a_failed_save_without_duplicates(isolated_
     brain = quiet_brain(history_saver=flaky_saver)
     assert brain.chat("first") == f"Reply.\n\n{HISTORY_NOT_SAVED_NOTE}"
     assert brain.chat("second") == "Reply."
-    assert manager.load_history() == [{"role": "user", "content": "second"}, {"role": "assistant", "content": "Reply."}]
+    assert texts(manager.load_history()) == [{"role": "user", "content": "second"}, {"role": "assistant", "content": "Reply."}]
 
 
 def test_app_loop_survives_history_save_failure(monkeypatch, capsys):
@@ -117,7 +122,7 @@ def test_later_successful_turn_never_sees_the_earlier_failure_reply(isolated_sea
     assert brain.chat("question two") == "Real answer."
     second_prompt = json.dumps(prompts[1])
     assert LLMTimeoutError.user_message not in second_prompt and "question one" not in second_prompt
-    assert manager.load_history() == [{"role": "user", "content": "question two"}, {"role": "assistant", "content": "Real answer."}]
+    assert texts(manager.load_history()) == [{"role": "user", "content": "question two"}, {"role": "assistant", "content": "Real answer."}]
 
 
 def test_normal_history_behaviour_is_unchanged(isolated_sealos):
@@ -452,4 +457,4 @@ def test_brain_strips_invisible_characters_before_routing_and_saving(isolated_se
     assert quiet_brain().chat("﻿2 + 2") == "4"
     assert quiet_brain().chat("﻿​") == "Please type a message."
     quiet_brain().chat("﻿hello​")
-    assert manager.load_history()[0] == {"role": "user", "content": "hello"}
+    assert texts(manager.load_history())[0] == {"role": "user", "content": "hello"}

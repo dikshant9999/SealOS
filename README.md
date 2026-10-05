@@ -17,8 +17,9 @@ SealOS is a local-first, privacy-first personal AI assistant. The long-term goal
 - **Plans and checks hard questions:** for multi-step questions Seal first plans the steps, then answers (using the calculator for any maths), then checks its own answer and corrects it before replying. This is slower, so it only happens for questions that need it.
 - **The model can use the tools itself** for requests the built-in rules miss, like "split 1,240 three ways and add a 10% tip" or "set a timer for the length of a football half". It only gets the local tools above, never web search or memory, and its answers use the tools' exact results.
 - **Web search only when you ask** ("search for…", "look up…", "latest news on…", "what's the weather in…"). Only the search words are sent, results are treated as untrusted, and web search can be switched off.
-- **Memory only when you ask:** say "remember that my favourite game is chess" (or in Hindi, "yaad rakhna ki ..."). Each memory records when it was saved and which message it came from.
-- **Conversation history** saved per profile. Older messages are moved to monthly archive files, never deleted.
+- **Memory only when you ask:** say "remember that my favourite game is chess" (or in Hindi, "yaad rakhna ki ..."). Each memory records when it was saved and which message it came from. Memory commands reply in the language you use (English, Hinglish or Hindi).
+- **Learns from your corrections:** when you tell Seal an answer was wrong ("no, it was Lord's"), it offers to keep the lesson and reads it before answering similar questions. Only lessons you say yes to are kept; "what have you learned" lists them.
+- **Conversation history** saved per profile, with the time of each message. Older messages are moved to monthly archive files, never deleted, and you can search them all: "what did I say about pizza last week?"
 - **Safe storage:**
   - Files are written atomically.
   - A damaged file is moved to a `recovery` folder instead of being overwritten.
@@ -52,6 +53,8 @@ At startup SealOS checks that Ollama is reachable and the model is installed. Ty
 | `what time is it?` | Local clock |
 | `set a timer for 10 minutes` / `time left` | Countdown timer |
 | `remember that my favourite game is chess` | Saved to memory, with when and where it came from |
+| `what did I say about pizza last week?` | Searches your past chats and answers from what it finds |
+| `no, it was Lord's` (after a wrong answer) | Seal asks to keep the lesson for next time |
 | `search for qwen3 benchmarks` | Web search for just "qwen3 benchmarks" |
 | `explain how rainbows form` | Answered by the local model |
 
@@ -81,7 +84,7 @@ timezone = "Asia/Kolkata"
 | `SEALOS_TEMPERATURE` | `temperature` | `0.2` | Model creativity (0–2) for exact work: tool calls, picking out facts to remember, planning |
 | `SEALOS_CHAT_TEMPERATURE` | `chat_temperature` | `0.7` | Model creativity (0–2) for chat replies; higher gives more varied wording |
 | `SEALOS_WEB_SEARCH` | `web_search` | `on` | `off` / `false` disables all internet search |
-| `SEALOS_TOOL_PERMISSIONS` | `tool_permissions` | by risk | Per tool: `allow`, `ask` (Seal asks you first; a direct command counts as yes) or `block`. File: `tool_permissions = { web_search = "block" }`; environment: `web_search=block, stopwatch=ask`. By default lookups and timers are allowed and anything that sends data off your computer asks |
+| `SEALOS_TOOL_PERMISSIONS` | `tool_permissions` | by risk | Per tool: `allow`, `ask` (Seal asks you first; a direct command counts as yes) or `block`. File: `tool_permissions = { web_search = "block" }`; environment: `web_search=block, stopwatch=ask`. By default lookups and timers are allowed and anything that sends data off your computer asks. Memory has its own tools that you can turn off the same way: `remember`, `correct_memory`, `list_memories`, `explain_memory`, `forget_memory`, `forget_all_memories`, `review_noticed`, `check_saved`, `list_lessons`, `forget_lesson`, `save_lesson` (learning from corrections), `notice_memories` and `search_chats` |
 | `SEALOS_WORKSPACE_DIR` | `workspace_dir` | `workspace` in your profile | The only folder the file tools (`list_files`, `read_file`) can read. They never write, and ask you before each use unless `tool_permissions` says otherwise |
 | `SEALOS_NOTICE` | `notice` | `on` | Notice things worth remembering in ordinary messages and ask you about them later ("what did you notice"). Nothing is saved until you say yes; `off` turns noticing off |
 | `SEALOS_TIMEZONE` | `timezone` | system time | IANA timezone, e.g. `Asia/Kolkata` |
@@ -109,6 +112,7 @@ Everything stays on your machine, under `data/users/<profile>/`:
 - `history-archive/YYYY-MM.json` — older messages, kept forever
 - `memory.json` — things you asked SealOS to remember, with when and where each came from
 - `suggestions.json` — things Seal noticed and will ask you about; nothing here is used until you say yes
+- `lessons.json` — lessons from your corrections of Seal's answers, each one kept only after you said yes
 - `recovery/` — preserved copies of damaged or pre-upgrade files (never deleted automatically)
 
 Logs are in `data/logs/`. Personal data and logs are git-ignored, so they are never committed. A file written by a newer SealOS version is refused and left untouched rather than overwritten.
@@ -119,7 +123,7 @@ Logs are in `data/logs/`. Personal data and logs are git-ignored, so they are ne
 - Nothing goes to the internet unless you explicitly ask for a search, and then only the search words go.
 - Nothing is remembered unless you explicitly ask or say yes. Seal may notice something worth remembering while you chat; it waits in `suggestions.json` until you say yes (saved) or no (deleted), and `notice = false` turns this off.
 - If something new clashes with what Seal remembers, it asks before replacing it. "Actually my age is 18" corrects a memory directly.
-- You can see and control what Seal remembers: "what do you remember about me", "how do you know my sister's name", "forget my favourite game", "forget everything" (Hindi works too, e.g. "kya yaad hai", "bhool jao"). Seal asks before deleting, and "forget everything" also deletes memory safety copies.
+- You can see and control what Seal remembers: "what do you remember about me", "how do you know my sister's name", "forget my favourite game", "forget everything" (Hindi works too, e.g. "kya yaad hai", "bhool jao"). Seal asks before deleting, and "forget everything" also deletes memory safety copies and lessons. "Forget the lesson about ..." removes one lesson.
 - You decide which tools Seal may use: each tool can be allowed, blocked, or set to ask you first (`tool_permissions`).
 - After an answer that used tools, Seal says which ones, e.g. `(Used: calculator.)`. Every tool run is logged (tool, outcome, time taken; argument names only, never their values).
 - File tools see only your workspace folder. They run in a separate process that is stopped if it takes too long, and paths that lead outside the folder are refused.
@@ -157,6 +161,8 @@ In PowerShell, use `$env:SEALOS_LIVE_OLLAMA="1"` and `Remove-Item Env:SEALOS_LIV
 | `core/sandbox.py`, `core/file_tools.py` | Sandbox for risky tools (`isolated=True`: own process, killed on overrun; paths confined to one folder), and the workspace file tools |
 | `core/prompt_builder.py` | Builds the model prompt (memories and web results as data) |
 | `core/memory_extractor.py`, `core/memory_selector.py` | Extract facts from "remember…" requests; pick relevant memories |
+| `core/memory_commands.py`, `core/lessons.py`, `core/chat_search.py` | Listing, explaining and forgetting memories; lessons from corrections; searching old chats |
+| `core/phrases.py` | Seal's fixed replies in English, Hinglish and Hindi |
 | `llm/ollama_client.py` | Ollama connection, timeouts, error types, startup health check |
 | `memory/manager.py` | Versioned, crash-safe storage for history and memory |
 | `commands/` | Calculator, time tools, web search |
@@ -168,8 +174,8 @@ Folders such as `voice/`, `vision/`, `speaker/`, `automation/`, `api/`, `desktop
 
 1. **Foundation** ✓ complete
 2. **Brain / reasoning** ✓ complete
-3. **Tool system** ← in progress
-4. Memory 2.0 (inspect, explain and forget memories)
+3. **Tool system** ✓ complete
+4. **Memory 2.0** ✓ complete (inspect, explain, correct and forget memories; noticing; lessons; chat search)
 5. Situational context
 6. Proactive assistance
 7. Reliability and security (proving a request is really you: phone fingerprint, voice checks, safe remote commands), before Seal gets control of anything physical
@@ -185,5 +191,5 @@ Folders such as `voice/`, `vision/`, `speaker/`, `automation/`, `api/`, `desktop
 
 - Terminal only, with no voice or graphical interface yet.
 - Answers come from a small local model and can be wrong or outdated. Ask it to "look up" current information.
-- Seal doesn't yet keep lessons from your corrections to its answers, or search old conversations (coming in Memory 2.0).
-- Archived history is kept but not yet searchable from inside SealOS.
+- Messages saved before 5 October 2026 have no time, so a search with "last week" can't tell when they were said.
+- Chat search matches words, not meanings: "what did I say about food" won't find a message that only says "pizza".

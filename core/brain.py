@@ -4,27 +4,32 @@ import logging
 import re
 import threading
 from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 from time import monotonic, perf_counter
 from typing import Callable
 
 from commands.time_tools import SystemClock, TimerManager, Stopwatch, parse_duration_seconds
 from commands.web_search import WebSearchError, web_search
+from core import chat_search
 from core.config import ConfigurationError, load_settings
 from core.context_selector import select_context
 from core import memory_commands
+from core.lessons import extract_lesson, find_lessons, is_answer_correction, select_lessons
 from core.memory_extractor import extract_memory, suggest_memories
 from core.memory_selector import select_memory
 from core import planner
 from core.model_tools import MAX_CALLS_PER_ROUND, MAX_TOOL_ROUNDS, ToolBox, might_need_tools
+from core.phrases import lessons_word, say, things
 from core.prompt_builder import build_prompt, detect_reply_style
 from core.reply_cleanup import ReplyCleaner, clean_reply
 from core.router import detect_intent, extract_search_query, math_expression, may_need_current_information, needs_deep_thinking
-from core.tool_registry import Tool, ToolInputError, ToolNotAllowedError, UnknownToolError
+from core.text_match import keywords
+from core.tool_registry import ALLOW, Tool, ToolInputError, ToolNotAllowedError, UnknownToolError
 from core.web_context import build_web_context
 from llm.ollama_client import LLMError, generate, generate_stream
-from memory.manager import (MULTI_VALUE_KEYS, add_suggestions, forget_all_memories, forget_memories, load_history, load_memory,
-                            load_memory_provenance, load_suggestions, normalise_key, replace_memory, save_extracted_memories, save_history,
-                            save_suggestions, saved_values)
+from memory.manager import (MULTI_VALUE_KEYS, add_lesson, add_suggestions, forget_all_memories, forget_lessons, forget_memories,
+                            load_history, load_history_archive, load_lessons, load_memory, load_memory_provenance, load_suggestions,
+                            normalise_key, replace_memory, save_extracted_memories, save_history, save_suggestions, saved_values)
 
 
 logger = logging.getLogger(__name__)
@@ -32,14 +37,19 @@ HISTORY_NOT_SAVED_NOTE = "Note: I couldn't save this conversation, so I may not 
 OUTDATED_NOTE_WEB = "This may have changed since my training. Say \"look up\" followed by your question if you want me to check the web."
 OUTDATED_NOTE_NO_WEB = "This may have changed since my training, and web search is turned off."
 WEB_SEARCH_FAILED_REPLY = "I couldn't retrieve web results for that right now."
-NOTHING_TO_REMEMBER_REPLY = "I couldn't find a clear fact to remember in that. Try something like: remember that my favourite game is chess."
+NOTHING_TO_REMEMBER_REPLY = say("nothing_to_remember")
 WEB_SEARCH_DISABLED_REPLY = "Web search is turned off (SEALOS_WEB_SEARCH=off), so I can't look that up."
 # Invisible characters that terminals and pipes can prepend (e.g. a UTF-8 BOM from PowerShell).
 _INVISIBLE_INPUT_CHARACTERS = dict.fromkeys(map(ord, "\ufeff\u200b\u200c\u200d\u2060"))
 
 
-MEMORY_INTENTS = {"memory_list", "memory_explain", "memory_forget", "memory_forget_all", "memory_review",
-                  "memory_saved_check"}
+# Memory commands run as tools on the registry: only on the user's command (never offered to the model), each can be
+# turned off in tool_permissions, and every use goes in the audit log. Router intent -> tool name.
+MEMORY_TOOLS = {
+    "remember": "remember", "memory_correct": "correct_memory", "memory_list": "list_memories", "memory_explain": "explain_memory",
+    "memory_forget": "forget_memory", "memory_forget_all": "forget_all_memories", "memory_review": "review_noticed",
+    "memory_saved_check": "check_saved", "lessons_list": "list_lessons", "lesson_forget": "forget_lesson",
+}
 # Used only to word yes/no questions about memory ("Seal wants to forget ... Allow? y/n").
 _MEMORY_QUESTION = Tool("memory_change", "Change saved memories.", lambda _: None, {"what": {"type": "string"}},
                         action=lambda arguments: arguments["what"])
@@ -120,12 +130,13 @@ class ChatResult:
     used_planning: bool = False  # the answer was planned, drafted and self-checked
     revised: bool = False  # the self-check corrected the draft
     pending_note: str | None = None  # set when the user is back after a while and Seal noticed things to ask about
+    lesson_note: str | None = None  # what happened to the lesson from the user's correction of the last answer
 
     def notes(self) -> list[str]:
         """Short notes a plain-text interface should show after the answer."""
         used = f"(Used: {', '.join(self.tool_labels)}.)" if self.tool_labels else None
         return [note for note in (used, self.outdated_note, HISTORY_NOT_SAVED_NOTE if self.history_save_failed else None,
-                                  self.pending_note) if note]
+                                  self.lesson_note, self.pending_note) if note]
 
     def display_text(self) -> str:
         """Text for plain-text interfaces: the answer plus any notes."""
@@ -141,7 +152,9 @@ class Brain:
                  timers: TimerManager | None = None, streamer=None, tool_streamer=None, confirm=None,
                  provenance_loader=load_memory_provenance, memory_forgetter=forget_memories, memory_wiper=forget_all_memories,
                  memory_replacer=replace_memory, suggester=suggest_memories, suggestion_adder=add_suggestions,
-                 suggestions_loader=load_suggestions, suggestions_saver=save_suggestions, notice: bool | None = None):
+                 suggestions_loader=load_suggestions, suggestions_saver=save_suggestions, notice: bool | None = None,
+                 lesson_extractor=extract_lesson, lessons_loader=load_lessons, lesson_adder=add_lesson, lesson_forgetter=forget_lessons,
+                 archive_loader=load_history_archive):
         self.generator = generator
         # Streaming uses the real Ollama stream only with the real generator; injected generators are
         # replayed as a single piece so tests and alternative backends behave the same way.
@@ -163,8 +176,16 @@ class Brain:
         self.suggestion_adder = suggestion_adder
         self.suggestions_loader = suggestions_loader
         self.suggestions_saver = suggestions_saver
+        self.lesson_extractor = lesson_extractor
+        self.lessons_loader = lessons_loader
+        self.lesson_adder = lesson_adder
+        self.lesson_forgetter = lesson_forgetter
+        self.archive_loader = archive_loader
         self.notice_in_background = True  # tests run the noticing step inline
         self._last_message_at = None
+        self._style = None  # reply style of the current message: None (English), "hinglish" or "devanagari"
+        self._turn = ([], False)  # the conversation history while a memory tool runs
+        self._lesson_turn = ("", "")  # the question and answer the user is correcting while save_lesson runs
         settings = load_settings()
         self.notice_enabled = settings.notice_enabled if notice is None else notice
         self.clock = clock or SystemClock(settings.timezone)
@@ -173,6 +194,7 @@ class Brain:
         # confirm(tool, arguments) asks the user before a tool whose permission is "ask" runs.
         self.toolbox = ToolBox(self.clock, self.stopwatch, self.timers, searcher=lambda query: self.searcher(query), confirm=confirm,
                                workspace_dir=settings.workspace_dir)
+        self._register_memory_tools()
         try:
             self.toolbox.set_policies(settings.tool_permissions)
         except UnknownToolError as error:
@@ -193,6 +215,46 @@ class Brain:
         finally:
             if self.log_timings:
                 logger.info("seal_timing stage=%s elapsed_ms=%.1f", stage, (perf_counter() - started) * 1000)
+
+    def _register_memory_tools(self) -> None:
+        """Put memory on the tool registry. These run only when the user asks (or, for noticing and lessons, as Seal's own
+        step after a reply), are never offered to the model, and may stop to ask the user, so they have no time limit."""
+        def command(intent: str):
+            return lambda arguments: self._memory_command(intent, arguments["message"], *self._turn)
+
+        message = {"message": {"type": "string", "maxLength": 4000}}
+        tools = [
+            ("remember", "Save facts the user asked Seal to remember.",
+             lambda arguments: self._remember(arguments["message"], *self._turn), "change", "save things to my memory"),
+            ("correct_memory", "Replace a saved fact the user corrected.",
+             lambda arguments: self._remember(arguments["message"], *self._turn, correcting=True), "change", "correct my memory"),
+            ("list_memories", "List everything Seal remembers about the user.", command("memory_list"), "read", "show my memories"),
+            ("explain_memory", "Say when and why a memory was saved.", command("memory_explain"), "read", "explain my memories"),
+            ("forget_memory", "Forget saved memories (asks first).", command("memory_forget"), "change", "forget memories"),
+            ("forget_all_memories", "Forget everything Seal remembers (asks first).", command("memory_forget_all"), "change",
+             "forget everything"),
+            ("review_noticed", "Go through the things Seal noticed: yes saves, no deletes.", command("memory_review"), "change",
+             "go through the things I noticed"),
+            ("check_saved", "Say whether something was saved.", command("memory_saved_check"), "read", "check my memory"),
+            ("list_lessons", "List the lessons Seal learned from the user's corrections.", command("lessons_list"), "read",
+             "show my lessons"),
+            ("forget_lesson", "Forget lessons (asks first).", command("lesson_forget"), "change", "forget lessons"),
+            ("save_lesson", "Learn a lesson from the user's correction of Seal's answer (asks before keeping it).",
+             lambda arguments: self._save_lesson(arguments["message"]), "change", "learn from your correction"),
+            ("notice_memories", "Notice facts worth remembering in a message and add them to the list to ask about.",
+             lambda arguments: self._notice_now(arguments["message"]), "change", "notice things worth remembering"),
+            ("search_chats", "Search old conversations for a topic.", lambda arguments: self._search_chats(arguments["message"]),
+             "read", "search our old chats"),
+        ]
+        for name, description, run, risk, action in tools:
+            self.toolbox.register(Tool(name, description, run, message, ("message",), offered_to_model=False, risk=risk,
+                                       action=lambda _arguments, action=action: action, label="memory", timeout_seconds=None))
+
+    def _call_memory_tool(self, name: str, message: str, intent: str):
+        try:
+            return self.toolbox.call(name, {"message": message}, requested_by_user=True)
+        except (ToolInputError, ToolNotAllowedError) as error:
+            return ChatResult(error.user_message, intent)
 
     def _run_tool(self, intent: str, message: str) -> str | None:
         """Answer a request the router recognised without the model, through the tool registry."""
@@ -228,23 +290,24 @@ class Brain:
                 existing = saved_values(memory, key)
                 old = _flat(value for _category, value in existing)
                 name = memory_commands.display_key(key)
+                shown_old = ", ".join(map(str, old))
                 if any(_same(item_value, value) for item_value in old):
-                    lines.append(f"I already knew your {name} is {value}.")
+                    lines.append(self._say("already_knew", name=name, value=value))
                 elif not existing or (key in MULTI_VALUE_KEYS and not key.startswith("favorite_")):
                     new.append(item)  # nothing to clash with, or a list that simply grows (hobbies, skills)
-                elif correcting or self._ask(f"replace your {name} ({', '.join(map(str, old))}) with {value}"
-                                             + (" instead of keeping both" if key in MULTI_VALUE_KEYS else "")):
+                elif correcting or self._ask(
+                        f"replace your {name} ({shown_old}) with {value}" + (" instead of keeping both" if key in MULTI_VALUE_KEYS else ""),
+                        "ask_replace_both" if key in MULTI_VALUE_KEYS else "ask_replace", name=name, old=shown_old, value=value):
                     self.memory_replacer(category, key, value, source_message=message)
-                    lines.append(f"Updated your {name}: {value} (was {', '.join(map(str, old))}).")
+                    lines.append(self._say("updated", name=name, value=value, old=shown_old))
                     remembered.append((category, key, value))
                 elif self.confirm is None:
                     queued.append(item)  # no way to ask now; it goes on the "to ask" list
-                    lines.append(f"You told me before that your {name} is {', '.join(map(str, old))}. "
-                                 f"I'll ask you later whether {value} should replace it.")
+                    lines.append(self._say("clash_queued", name=name, old=shown_old, value=value))
                 elif key in MULTI_VALUE_KEYS:
                     new.append({**item, "category": existing[0][0]})  # keep both, under the existing entry
                 else:
-                    lines.append(f"Okay, I kept your {name} as {', '.join(map(str, old))}.")
+                    lines.append(self._say("kept", name=name, old=shown_old))
             saved = self._timed("memory_save", lambda: self.memory_saver({"memories": new}, source_message=message)) if new else []
             if queued:
                 self.suggestion_adder(queued, source_message=message)
@@ -253,12 +316,12 @@ class Brain:
             return ChatResult(error.user_message, intent, error=type(error).__name__)
         except OSError:
             logger.error("Could not save memory; nothing was remembered.", exc_info=True)
-            return ChatResult("I couldn't save that to memory right now, so I won't remember it.", intent, error="MemorySaveError")
+            return ChatResult(self._say("save_failed"), intent, error="MemorySaveError")
         if not saved and not lines:
-            return ChatResult(NOTHING_TO_REMEMBER_REPLY, intent)
+            return ChatResult(self._say("nothing_to_remember"), intent)
         if saved:
             facts = "; ".join(f"{memory_commands.display_key(key)}: {value}" for _category, key, value in saved)
-            lines.insert(0, f"Got it. I'll remember {facts}.")
+            lines.insert(0, self._say("got_it", facts=facts))
         return self._record_exchange(message, " ".join(lines), history, history_available,
                                      intent=intent, remembered=tuple(saved) + tuple(remembered))
 
@@ -267,13 +330,17 @@ class Brain:
         try:
             memory = self.memory_loader()
             if intent == "memory_list":
-                reply = memory_commands.list_reply(memory)
+                reply = memory_commands.list_reply(memory, self._style)
             elif intent == "memory_forget_all":
                 reply = self._forget_everything(memory)
             elif intent == "memory_review":
                 reply = self._review_suggestions()
             elif intent == "memory_saved_check":
                 reply = self._saved_check(history)
+            elif intent == "lessons_list":
+                reply = self._list_lessons()
+            elif intent == "lesson_forget":
+                reply = self._forget_lessons(message)
             else:
                 matches = memory_commands.find_memories(memory, message)
                 if not matches and _REFERS_BACK.search(message.lower()):
@@ -281,79 +348,105 @@ class Brain:
                     last = next((entry["content"] for entry in reversed(history) if entry.get("role") == "assistant"), "")
                     matches = memory_commands.find_memories(memory, last)
                 if intent == "memory_explain":
-                    reply = memory_commands.explain_reply(memory, self.provenance_loader(), matches)
+                    reply = memory_commands.explain_reply(memory, self.provenance_loader(), matches, self._style)
                 else:
                     reply = self._forget(memory, matches)
         except OSError:
             logger.error("Memory command failed.", exc_info=True)
-            return ChatResult("I couldn't open my memory right now, so nothing was changed.", intent, error="MemoryError")
+            return ChatResult(self._say("memory_error"), intent, error="MemoryError")
         return self._record_exchange(message, reply, history, history_available, intent=intent)
 
     def _saved_check(self, history: list[dict]) -> str:
         """Say truthfully whether the user's previous message was saved, noted to ask about, or neither."""
         last = next((entry["content"] for entry in reversed(history) if entry.get("role") == "user"), None)
         if last is None:
-            return "I only save things when you ask, like: remember that my favourite game is chess."
+            return self._say("check_first")
         saved = [f"{memory_commands.display_key(key)}: {memory_commands.show_value(record.get('value'))}"
                  for keys in self.provenance_loader().values() if isinstance(keys, dict)
                  for key, records in keys.items() for record in (records if isinstance(records, list) else [])
                  if isinstance(record, dict) and record.get("message") == last]
         if saved:
-            return f"Yes, I saved {'; '.join(saved)}."
-        noted = [f"{memory_commands.display_key(item['key'])}: {item['value']}"
-                 for item in self.suggestions_loader() if item.get("message") == last]
+            return self._say("check_saved", items="; ".join(saved))
+        facts = [item for item in self.suggestions_loader() if item.get("category") != "lesson"]
+        noted = [f"{memory_commands.display_key(item['key'])}: {item['value']}" for item in facts if item.get("message") == last]
         if noted:
-            return (f"Not yet. I noted {'; '.join(noted)} to ask you about. "
-                    "Say \"what did you notice\" and I'll save it if you say yes.")
-        waiting = [f"{memory_commands.display_key(item['key'])}: {item['value']}" for item in self.suggestions_loader()]
+            return self._say("check_noted", items="; ".join(noted))
+        waiting = [f"{memory_commands.display_key(item['key'])}: {item['value']}" for item in facts]
         if waiting:
-            return (f"Nothing from your last message. I have noted {'; '.join(waiting)}, but that's not saved yet. "
-                    "Say \"what did you notice\" and I'll save it if you say yes.")
-        return "No, I didn't save anything from that. Say \"remember that ...\" and I will."
+            return self._say("check_waiting", items="; ".join(waiting))
+        return self._say("check_nothing")
 
-    def _ask(self, what: str) -> bool:
-        return self.confirm is not None and bool(self.confirm(_MEMORY_QUESTION, {"what": what}))
+    def _say(self, key: str, **values) -> str:
+        return say(key, self._style, **values)
+
+    def _ask(self, what: str, question_key: str | None = None, **values) -> bool:
+        """Ask a yes/no question about memory. ``what`` words it in English ("Seal wants to <what>. Allow?");
+        for Hindi and Hinglish messages the question in that style goes along as "question"."""
+        if self.confirm is None:
+            return False
+        arguments = {"what": what}
+        if question_key and self._style and (question := say(question_key, self._style, **values)):
+            arguments["question"] = question
+        return bool(self.confirm(_MEMORY_QUESTION, arguments))
 
     def _review_suggestions(self) -> str:
         """Ask about each noticed fact: yes saves it, no deletes it for good."""
         suggestions = self.suggestions_loader()
         if not suggestions:
-            return "I haven't noticed anything new to ask you about."
+            return self._say("review_empty")
         if self.confirm is None:
-            return f"I noticed {len(suggestions)} thing{'s' if len(suggestions) != 1 else ''}, but I can only save them after asking you."
+            return self._say("review_need_ask", count=len(suggestions), things=things(len(suggestions)))
         saved, skipped = [], 0
         for item in suggestions:
             category, key, value, source = item["category"], normalise_key(item["key"]), item["value"], item.get("message")
+            if category == "lesson":  # a lesson from a correction, kept while there was no way to ask
+                if self._ask(f"keep this lesson for next time: \"{value}\"", "ask_keep_lesson", lesson=value):
+                    self.lesson_adder(str(value), question=item.get("question"), correction=source)
+                    saved.append("lesson: " + str(value).rstrip("."))
+                else:
+                    skipped += 1
+                continue
             name = memory_commands.display_key(key)
             old = _flat(value for _category, value in saved_values(self.memory_loader(), key))
             if any(_same(item_value, value) for item_value in old):
                 continue
             noticed = f" (from when you said \"{source}\")" if source else ""
+            noticed_question = say("ask_noticed_from", self._style, message=source) if source and self._style else ""
             if old and not (key in MULTI_VALUE_KEYS and not key.startswith("favorite_")):
-                if self._ask(f"replace your {name} ({', '.join(map(str, old))}) with {value}{noticed}"):
+                shown_old = ", ".join(map(str, old))
+                if self._ask(f"replace your {name} ({shown_old}) with {value}{noticed}", "ask_replace", name=name, old=shown_old,
+                             value=value):
                     self.memory_replacer(category, key, value, source_message=source)
                     saved.append(f"{name}: {value}")
                 else:
                     skipped += 1
-            elif self._ask(f"remember that your {name} is {value}{noticed}"):
+            elif self._ask(f"remember that your {name} is {value}{noticed}", "ask_remember", name=name, value=value,
+                           noticed=noticed_question):
                 self.memory_saver({"memories": [{"category": category, "key": key, "value": value}]}, source_message=source)
                 saved.append(f"{name}: {value}")
             else:
                 skipped += 1
         self.suggestions_saver([])
-        parts = [f"Saved {'; '.join(saved)}." if saved else "I didn't save anything."]
+        parts = [self._say("review_saved", items="; ".join(saved)) if saved else self._say("review_nothing_saved")]
         if skipped:
-            parts.append(f"I deleted the {skipped} you said no to.")
+            parts.append(self._say("review_deleted", count=skipped))
         return " ".join(parts)
+
+    def _notice_now(self, message: str) -> int:
+        found = self.suggester(message).get("memories", [])
+        added = self.suggestion_adder(found, source_message=message) if found else []
+        if added:
+            logger.info("Noticed %d possible memory item(s) to ask about.", len(added))
+        return len(added)
 
     def _notice(self, message: str) -> None:
         """Look for facts worth remembering in an ordinary message and queue them for the user's approval."""
+        if self.toolbox.policy("notice_memories") != ALLOW:
+            return  # turned off, or set to "ask": noticing runs in the background, where Seal cannot ask
+
         def work():
             try:
-                found = self.suggester(message).get("memories", [])
-                added = self.suggestion_adder(found, source_message=message) if found else []
-                if added:
-                    logger.info("Noticed %d possible memory item(s) to ask about.", len(added))
+                self.toolbox.call("notice_memories", {"message": message})
             except Exception:  # noticing is optional; it must never disturb the conversation
                 logger.warning("Noticing step failed.", exc_info=True)
 
@@ -370,35 +463,101 @@ class Brain:
             return None
         if not count:
             return None
-        return (f"I noticed {count} thing{'s' if count != 1 else ''} you might want me to remember. "
-                "Say \"what did you notice\" to go through them.")
+        return self._say("pending_note", count=count, things=things(count))
 
     def _forget(self, memory: dict, matches: list) -> str:
         if not matches:
-            return "I don't have anything saved about that. Say \"what do you remember about me\" to see the list."
+            return self._say("forget_none")
         if len(matches) > 5:
-            return "That matches a lot of my memories. Tell me which one, like: forget my favourite game."
-        if not self._ask(memory_commands.forget_description(memory, matches)):
-            return "Okay, I'll keep it." if self.confirm is not None else "I need to ask you before forgetting anything, so I kept it."
+            return self._say("forget_too_many")
+        if not self._ask(memory_commands.forget_description(memory, matches), "ask_forget",
+                         items=memory_commands.describe_items(memory, matches, self._style)):
+            return self._say("forget_kept") if self.confirm is not None else self._say("need_to_ask")
         removed = self.memory_forgetter(matches)
         logger.info("Forgot %d memory item(s) at the user's request.", len(removed))
-        return "Done. I've forgotten " + ", ".join(
-            f"your {memory_commands.display_key(key)} ({memory_commands.show_value(value)})" for _category, key, value in removed) + "."
+        return self._say("forget_done", items=memory_commands.describe_items(memory, [(category, key, value) for category, key, value in removed],
+                                                                            self._style))
 
     def _forget_everything(self, memory: dict) -> str:
         count = len(memory_commands.all_entries(memory))
         if not count:
-            return "I don't have anything saved about you, so there's nothing to forget."
-        if not self._ask(f"forget everything it remembers about you ({count} thing{'s' if count != 1 else ''})"):
-            return "Okay, I'll keep everything." if self.confirm is not None else "I need to ask you before forgetting anything, so I kept it."
+            return self._say("forget_all_empty")
+        if not self._ask(f"forget everything it remembers about you ({count} {things(count)})", "ask_forget_all", count=count):
+            return self._say("forget_all_kept") if self.confirm is not None else self._say("need_to_ask")
         self.memory_wiper()
         logger.info("Forgot all %d memories at the user's request.", count)
-        return f"Done. I've forgotten all {count} thing{'s' if count != 1 else ''} I remembered about you."
+        return self._say("forget_all_done", count=count, things=things(count))
+
+    def _list_lessons(self) -> str:
+        lessons = self.lessons_loader()
+        if not lessons:
+            return self._say("lessons_empty")
+        lines = [f"- {item['lesson']}" for item in lessons]
+        return (self._say("lessons_header") + "\n" + "\n".join(lines) + "\n\n"
+                + self._say("lessons_footer", count=len(lessons), lessons=lessons_word(len(lessons))))
+
+    def _forget_lessons(self, message: str) -> str:
+        lessons = self.lessons_loader()
+        everything = re.search(r"\ball (?:the |my |your |of )*lessons\b|\bevery lesson\b|\bsaare sabak\b|सारे सबक", message.lower())
+        chosen = lessons if everything else find_lessons(lessons, message)
+        if not chosen:
+            return self._say("lesson_forget_none")
+        shown = "; ".join(f"\"{item['lesson']}\"" for item in chosen)
+        if not self._ask(f"forget {'these lessons' if len(chosen) != 1 else 'this lesson'}: {shown}", "ask_forget_lessons", lessons=shown):
+            return self._say("forget_kept") if self.confirm is not None else self._say("need_to_ask")
+        count = self.lesson_forgetter(chosen)
+        logger.info("Forgot %d lesson(s) at the user's request.", count)
+        return self._say("lesson_forget_done", count=count, lessons=lessons_word(count))
+
+    def _learn_from_correction(self, correction: str, question: str, answer: str) -> str | None:
+        """After the user corrects Seal's answer: work out the lesson and ask whether to keep it."""
+        self._lesson_turn = (question, answer)
+        try:
+            return self.toolbox.call("save_lesson", {"message": correction})
+        except ToolNotAllowedError:
+            return None
+        except Exception:  # learning is optional; it must never break the conversation
+            logger.warning("Lesson step failed.", exc_info=True)
+            return None
+        finally:
+            self._lesson_turn = ("", "")
+
+    def _save_lesson(self, correction: str) -> str | None:
+        question, answer = self._lesson_turn
+        try:
+            lesson = self._timed("lesson_extract", lambda: self.lesson_extractor(question, answer, correction))
+        except LLMError as error:
+            logger.warning("Lesson extraction failed (%s); no lesson.", type(error).__name__)
+            return None
+        if not lesson or any(_same(lesson, item["lesson"]) for item in self.lessons_loader()):
+            return None
+        if self.confirm is None:
+            self.suggestion_adder([{"category": "lesson", "key": "lesson", "value": lesson, "question": question}],
+                                  source_message=correction)
+            return self._say("lesson_queued")
+        if not self._ask(f"keep this lesson for next time: \"{lesson}\"", "ask_keep_lesson", lesson=lesson):
+            return self._say("lesson_declined")
+        self.lesson_adder(lesson, question=question, correction=correction)
+        logger.info("Saved a lesson from the user's correction.")
+        return self._say("lesson_kept")
+
+    def _search_chats(self, message: str) -> list:
+        """Messages from the saved history and its archive that match the topic of a search request."""
+        topic, period = chat_search.parse_request(message)
+        now = self.clock.now()
+        start, end = chat_search.period_range(period, now)
+        entries = [*self.archive_loader(), *self._turn[0]]
+        return chat_search.search(entries, topic, start, end, now.tzinfo)
 
     def _record_exchange(self, message: str, reply: str, history: list[dict], history_available: bool, **details) -> ChatResult:
         if not history_available:
             return ChatResult(reply, history_save_failed=True, **details)
-        history.extend(({"role": "user", "content": message}, {"role": "assistant", "content": reply}))
+        try:
+            at = self.clock.now().astimezone(timezone.utc).isoformat(timespec="seconds")
+        except Exception:  # an unusable time zone must not stop the conversation being saved
+            at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        # The time each message was sent, so old chats can be searched by date ("last week").
+        history.extend(({"role": "user", "content": message, "at": at}, {"role": "assistant", "content": reply, "at": at}))
         try:
             self._timed("history_save", lambda: self.history_saver(history))
         except OSError:
@@ -538,6 +697,8 @@ class Brain:
         if not message:
             return ChatResult("Please type a message.")
         intent = detect_intent(message)
+        self._style = detect_reply_style(message) if not self.reply_language else (
+            "devanagari" if self.reply_language.strip().lower() in {"hindi", "हिंदी", "हिन्दी"} else None)
         # Hindi and Hinglish messages (or every message, when a non-English reply language is fixed)
         # go to the language model when one is set.
         wants_language_model = (self.reply_language.lower() != "english" if self.reply_language else detect_reply_style(message))
@@ -564,12 +725,32 @@ class Brain:
             # Includes PersistenceError: stored history is unreadable, so it must not be overwritten.
             logger.error("Could not load conversation history; answering without it and not saving this exchange.", exc_info=True)
             history, history_available = [], False
-        if intent == "remember":
-            return self._remember(message, history, history_available)
-        if intent == "memory_correct":
-            return self._remember(message, history, history_available, correcting=True)
-        if intent in MEMORY_INTENTS:
-            return self._memory_command(intent, message, history, history_available)
+        if intent in MEMORY_TOOLS:
+            self._turn = (history, history_available)
+            try:
+                return self._call_memory_tool(MEMORY_TOOLS[intent], message, intent)
+            finally:
+                self._turn = ([], False)
+        past_chats = None
+        if intent == "chat_search":
+            topic, period = chat_search.parse_request(message)
+            if not keywords(topic):
+                return self._record_exchange(message, self._say("search_no_topic"), history, history_available, intent=intent)
+            self._turn = (history, history_available)
+            try:
+                matches = self._call_memory_tool("search_chats", message, intent)
+            except OSError:
+                logger.error("Could not read old conversations.", exc_info=True)
+                return ChatResult(self._say("search_failed"), intent, error="HistoryError")
+            finally:
+                self._turn = ([], False)
+            if isinstance(matches, ChatResult):  # turned off in the settings
+                return matches
+            if not matches:
+                period_words = chat_search.describe_period(period)
+                reply = self._say("search_none", topic=topic, period=self._say("search_period", period=period_words) if period_words else "")
+                return self._record_exchange(message, reply, history, history_available, intent=intent)
+            past_chats = chat_search.format_excerpts(matches)
         try:
             memory = self._timed("memory_load", self.memory_loader)
         except OSError:
@@ -594,9 +775,17 @@ class Brain:
             noted = self.suggestions_loader()
         except OSError:
             noted = []
+        try:
+            lessons = select_lessons(self.lessons_loader(), message)
+        except OSError:
+            lessons = []
+        # The user says Seal's last answer was wrong: after replying, Seal offers to keep the lesson.
+        correcting_answer = intent == "llm" and is_answer_correction(message)
+        previous_question = next((entry["content"] for entry in reversed(history) if entry.get("role") == "user"), "")
+        previous_answer = next((entry["content"] for entry in reversed(history) if entry.get("role") == "assistant"), "")
         context, asked_before = _without_repeats(select_context(history, message), message)
         prompt = self._timed("prompt_build", lambda: build_prompt(relevant_memory, context, message, web_context,
-                                                                     self.reply_language, noted))
+                                                                     self.reply_language, noted, lessons, past_chats))
         if asked_before:
             # A small model copies its earlier answer word for word when it can see it; this keeps replies fresh.
             prompt[0] = {**prompt[0], "content": prompt[0]["content"] + REPEATED_QUESTION_NOTE.format(times=asked_before + 1)}
@@ -644,9 +833,13 @@ class Brain:
         outdated = None
         if intent == "llm" and may_need_current_information(message):
             outdated = OUTDATED_NOTE_WEB if self.web_search_enabled else OUTDATED_NOTE_NO_WEB
-        if intent == "llm" and self.notice_enabled and _ABOUT_SELF.search(message.lower()) and not message.rstrip().endswith("?"):
+        if intent == "llm" and self.notice_enabled and not correcting_answer and _ABOUT_SELF.search(message.lower()) \
+                and not message.rstrip().endswith("?"):
             self._notice(message)
-        return self._record_exchange(message, reply, history, history_available, intent=intent, used_web=web_context is not None,
-                                     streamed=bool(delivered), used_thinking=think, outdated_note=outdated,
-                                     tools_used=tuple(tools_used), tool_labels=self._tool_labels(tools_used),
-                                     used_planning=planned, revised=any(revised))
+        result = self._record_exchange(message, reply, history, history_available, intent=intent, used_web=web_context is not None,
+                                       streamed=bool(delivered), used_thinking=think, outdated_note=outdated,
+                                       tools_used=tuple(tools_used), tool_labels=self._tool_labels(tools_used),
+                                       used_planning=planned, revised=any(revised))
+        if correcting_answer and previous_answer:
+            result = replace(result, lesson_note=self._learn_from_correction(message, previous_question, previous_answer))
+        return result

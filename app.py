@@ -47,13 +47,19 @@ def print_reply(brain: Brain, message: str) -> None:
         print(f"\nSeal: {result.display_text()}")
 
 
+YES_ANSWERS = {"y", "yes", "yeah", "yep", "sure", "ok", "okay", "haan", "han", "ha", "haa", "ji", "ji haan", "theek hai",
+               "हाँ", "हां", "हा", "जी", "जी हाँ", "ठीक है"}
+
+
 def ask_permission(tool: Tool, arguments: dict) -> bool:
-    """Ask in the terminal before a tool whose permission is "ask" runs. No answer means no."""
+    """Ask in the terminal before a tool whose permission is "ask" runs. No answer means no.
+    Seal's own memory questions can come already worded in Hindi or Hinglish ("question")."""
+    question = arguments.get("question") or f"Seal wants to {tool.describe(arguments)}. Allow?"
     try:
-        answer = input(f"\n(Seal wants to {tool.describe(arguments)}. Allow? y/n) ")
+        answer = input(f"\n({question} y/n) ")
     except EOFError:
         return False
-    return answer.strip().lower() in {"y", "yes", "haan", "han", "ha"}
+    return answer.strip().lower().rstrip(".!") in YES_ANSWERS
 
 
 def terminal_brain() -> Brain:
