@@ -298,9 +298,28 @@ def save_memory(memory: dict[str, dict[str, Any]], provenance: dict[str, dict[st
 MULTI_VALUE_KEYS = {"hobby", "favorite_game", "favorite_food", "favorite_movie", "favorite_anime", "interest", "skill"}
 
 
-def remember(category: str, key: str, value: Any, *, source_message: str | None = None, saved_at: str | None = None) -> None:
+def normalise_key(key: str) -> str:
+    """One spelling per memory name, so "favourite_game" and "Favorite Game" are the same memory."""
+    key = "_".join(key.strip().lower().replace("-", " ").split())
+    return key.replace("favourite", "favorite")
+
+
+def remember(category: str, key: str, value: Any, *, source_message: str | None = None, saved_at: str | None = None,
+             source: str = "user_request") -> None:
+    key = normalise_key(key)
     memory, provenance, _ = _read_memory_document()
     category_values = memory.setdefault(category, {})
+    category_records = provenance.setdefault(category, {})
+    for other in [saved_key for saved_key in category_values if saved_key != key and normalise_key(saved_key) == key]:
+        # The same memory saved under another spelling ("favourite_game"): fold it into this one.
+        moved = category_values.pop(other)
+        category_records.setdefault(key, []).extend(category_records.pop(other, []))
+        if key in MULTI_VALUE_KEYS:
+            merged = category_values.get(key, [])
+            merged = merged if isinstance(merged, list) else [merged]
+            category_values[key] = merged + [item for item in (moved if isinstance(moved, list) else [moved]) if item not in merged]
+        else:
+            category_values.setdefault(key, moved)
     if key in MULTI_VALUE_KEYS:
         existing = category_values.get(key, [])
         existing = existing if isinstance(existing, list) else [existing]
@@ -309,7 +328,7 @@ def remember(category: str, key: str, value: Any, *, source_message: str | None 
         category_values[key] = existing
     else:
         category_values[key] = value
-    record = {"value": value, "saved_at": saved_at or datetime.now(timezone.utc).isoformat(timespec="seconds"), "source": "user_request"}
+    record = {"value": value, "saved_at": saved_at or datetime.now(timezone.utc).isoformat(timespec="seconds"), "source": source}
     if source_message is not None:
         record["message"] = source_message
     key_records = provenance.setdefault(category, {}).setdefault(key, [])
@@ -370,6 +389,8 @@ def forget_all_memories() -> int:
     _, memory_path = profile_paths()
     count = sum(len(values) for values in load_memory().values())
     save_memory({}, {})
+    if _suggestions_path().exists():
+        save_suggestions([])
     recovery_dir = memory_path.parent / RECOVERY_DIR_NAME
     for copy in recovery_dir.glob(f"{memory_path.name}.*") if recovery_dir.is_dir() else []:
         try:
@@ -377,3 +398,76 @@ def forget_all_memories() -> int:
         except OSError:
             logger.warning("Could not delete the memory safety copy %s.", copy, exc_info=True)
     return count
+
+
+def saved_values(memory: dict[str, dict[str, Any]], key: str) -> list[tuple[str, Any]]:
+    """(category, value) pairs already saved under ``key`` (in any spelling) in any category."""
+    key = normalise_key(key)
+    return [(category, value) for category, values in memory.items() if isinstance(values, dict)
+            for saved_key, value in values.items() if normalise_key(saved_key) == key]
+
+
+def replace_memory(category: str, key: str, value: Any, *, source_message: str | None = None, source: str = "user_request") -> list[Any]:
+    """Save ``value`` as the only value of ``key``, removing it from every category first. Returns the old values."""
+    memory, provenance, _ = _read_memory_document()
+    old, key = [], normalise_key(key)
+    for existing_category, saved_key in [(name, saved_key) for name, values in memory.items() for saved_key in values
+                                         if normalise_key(saved_key) == key]:
+        old.append(memory[existing_category].pop(saved_key))
+        provenance.get(existing_category, {}).pop(saved_key, None)
+        if not memory[existing_category]:
+            del memory[existing_category]
+            provenance.pop(existing_category, None)
+    if old:
+        save_memory(memory, provenance)
+    remember(category, key, value, source_message=source_message, source=source)
+    return old
+
+
+# Things Seal noticed but was not asked to remember. They wait here until the user says yes (saved) or no (deleted).
+SUGGESTIONS_FILE_NAME = "suggestions.json"
+SUGGESTIONS_SCHEMA_VERSION = 1
+MAX_SUGGESTIONS = 50
+
+
+def _suggestions_path() -> Path:
+    return load_settings().user_dir / SUGGESTIONS_FILE_NAME
+
+
+def load_suggestions() -> list[dict[str, Any]]:
+    path = _suggestions_path()
+    raw = _load_json(path)
+    if raw is _MISSING:
+        return []
+    if not (isinstance(raw, dict) and "schema_version" in raw and isinstance(raw.get("suggestions"), list)):
+        _quarantine(path, "unrecognised suggestions structure")
+        return []
+    if _envelope_version(path, raw, SUGGESTIONS_SCHEMA_VERSION) is None:
+        return []
+    return [item for item in raw["suggestions"] if isinstance(item, dict) and isinstance(item.get("category"), str)
+            and isinstance(item.get("key"), str) and item.get("value") is not None]
+
+
+def save_suggestions(suggestions: list[dict[str, Any]]) -> None:
+    _save_json(_suggestions_path(), {"schema_version": SUGGESTIONS_SCHEMA_VERSION, "suggestions": suggestions[-MAX_SUGGESTIONS:]})
+
+
+def add_suggestions(items: list[dict[str, Any]], *, source_message: str | None = None) -> list[dict[str, Any]]:
+    """Queue noticed facts for the user's approval, skipping ones already saved or already queued. Returns what was added."""
+    memory, queued, added = load_memory(), load_suggestions(), []
+    same = lambda a, b: str(a).strip().lower() == str(b).strip().lower()
+    for item in items:
+        category, key, value = item["category"], item["key"], item["value"]
+        existing = [old for _category, old in saved_values(memory, key)]
+        if any(same(old_item, value) for old in existing for old_item in (old if isinstance(old, list) else [old])):
+            continue
+        if any(entry["key"] == key and same(entry["value"], value) for entry in queued + added):
+            continue
+        entry = {"category": category, "key": key, "value": value,
+                 "noticed_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        if source_message is not None:
+            entry["message"] = source_message
+        added.append(entry)
+    if added:
+        save_suggestions(queued + added)
+    return added

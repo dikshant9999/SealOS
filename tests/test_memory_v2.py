@@ -59,7 +59,7 @@ def test_ordinary_chat_makes_one_model_call_and_saves_no_memory(isolated_sealos)
 def test_remember_request_saves_with_provenance(isolated_sealos):
     brain = Brain(extractor=lambda _: {"memories": [{"category": "preferences", "key": "favorite_game", "value": "chess"}]},
                   generator=lambda _: pytest.fail("no chat reply needed"))
-    assert brain.chat("remember that my favourite game is chess") == "Got it. I'll remember favorite game: chess."
+    assert brain.chat("remember that my favourite game is chess") == "Got it. I'll remember favourite game: chess."
     assert manager.load_memory() == {"preferences": {"favorite_game": ["chess"]}}
     record = manager.load_memory_provenance()["preferences"]["favorite_game"][0]
     assert record["source"] == "user_request" and record["value"] == "chess"

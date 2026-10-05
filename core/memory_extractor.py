@@ -30,12 +30,33 @@ Return {"memories": []} when nothing qualifies."""
 _ALLOWED_CATEGORIES = {"personal", "preferences", "projects", "people", "facts"}
 
 
+# Used on ordinary messages (the user did not ask to remember anything). Results only become suggestions
+# that the user approves or rejects later, so this errs towards fewer, clearly lasting facts.
+SUGGEST_PROMPT = SYSTEM_PROMPT.replace(
+    "The user has explicitly asked SealOS to remember something; extract only what they asked.",
+    "The user did NOT ask SealOS to remember anything. Extract only facts about the user that they stated plainly "
+    "and that will clearly still matter in a month (for example their name, birthday, school, an exam date, family "
+    "members, lasting likes). When in doubt, leave it out.",
+)
+
+
 def extract_memory(message: str, *, generator=generate) -> dict:
     """Return validated memories. Unusable model output means nothing to save; LLMError propagates."""
-    text = generator([
+    return _validated(generator([
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": message},
-    ])
+    ]))
+
+
+def suggest_memories(message: str, *, generator=generate) -> dict:
+    """Facts worth offering to remember from a message that did not ask for it. Same output shape as extract_memory."""
+    return _validated(generator([
+        {"role": "system", "content": SUGGEST_PROMPT},
+        {"role": "user", "content": message},
+    ]))
+
+
+def _validated(text) -> dict:
     try:
         result = json.loads(text)
     except (json.JSONDecodeError, TypeError):

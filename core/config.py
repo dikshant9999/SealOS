@@ -40,6 +40,7 @@ CONFIG_FILE_KEYS = {
     "language_model": "SEALOS_LANGUAGE_MODEL",
     "tool_permissions": "SEALOS_TOOL_PERMISSIONS",
     "workspace_dir": "SEALOS_WORKSPACE_DIR",
+    "notice": "SEALOS_NOTICE",
 }
 
 
@@ -69,6 +70,7 @@ class Settings:
     language_model: str | None = None  # None: the main model also answers Hindi and Hinglish
     tool_permissions: dict[str, str] = field(default_factory=dict)  # per-tool "allow" / "ask" / "block" overrides
     workspace_dir: Path | None = None  # the only folder the file tools can see; None turns them off
+    notice_enabled: bool = True  # notice facts worth remembering and ask about them later
 
 
 def _validate_user_id(user_id: str, users_dir: Path) -> str:
@@ -150,7 +152,7 @@ def read_config_file(path: Path) -> dict[str, str]:
             values[CONFIG_FILE_KEYS[key]] = ", ".join(f"{name}={policy}" for name, policy in value.items())
             continue
         if isinstance(value, bool):
-            text = ("on" if value else "off") if key in {"web_search", "think", "tools", "planning"} else ("true" if value else "false")
+            text = ("on" if value else "off") if key in {"web_search", "think", "tools", "planning", "notice"} else ("true" if value else "false")
         elif isinstance(value, (int, float, str)):
             text = str(value)
         else:
@@ -268,4 +270,6 @@ def load_settings(*, base_dir: Path | None = None, environ: Mapping[str, str] | 
         # The folder Seal's file tools may read (nothing outside it). Defaults to a "workspace" folder in the user's profile.
         workspace_dir=Path(workspace).expanduser().resolve() if (workspace := environment.get("SEALOS_WORKSPACE_DIR", "").strip())
         else (users_dir / user_id / "workspace").resolve(),
+        # Notice facts worth remembering in ordinary messages; they wait for the user's yes before being saved.
+        notice_enabled=_switch(environment, "SEALOS_NOTICE", True),
     )

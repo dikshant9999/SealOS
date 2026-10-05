@@ -50,9 +50,27 @@ _FORGET_EVERYTHING = re.compile(
 )
 
 
+# Corrections replace what was saved: "actually my age is 18", "no, my favourite game is football", "change my city to Delhi".
+_MEMORY_CORRECT = re.compile(
+    r"^(?:(?:actually|no|nope|nah|wrong|correction|sorry)[,.!]*\s+)+(?:my|i am|i'm|i live|mera|meri|mere|main)\b"
+    r"|^(?:please )?(?:change|update|correct|fix) my \w+(?: \w+)? (?:to|is)\b"
+    r"|^(?:nahi|galat)[,.!]*\s+(?:mera|meri|mere|main)\b"
+)
+# Going through the things Seal noticed and wants to ask about.
+_MEMORY_REVIEW = re.compile(
+    r"\bwhat (?:did|have) you (?:notice|noticed)\b|\b(?:review|show|check)(?: me)?(?: your| the| my)? (?:suggestions|suggested memories|noticed things)\b"
+    r"|\bwhat do you want to (?:save|remember)\b|\bkya notice kiya\b|\bkya (?:save|yaad) karna hai\b"
+)
+
+
 def memory_command(text: str) -> str | None:
-    """'memory_list', 'memory_explain', 'memory_forget' or 'memory_forget_all' for memory requests, else None."""
+    """The memory request a message makes ('memory_list', 'memory_explain', 'memory_forget', 'memory_forget_all',
+    'memory_correct', 'memory_review'), or None."""
     text = text.lower().strip()
+    if _MEMORY_REVIEW.search(text):
+        return "memory_review"
+    if _MEMORY_CORRECT.search(text) and not text.endswith("?"):
+        return "memory_correct"
     if _MEMORY_FORGET.search(text):
         return "memory_forget_all" if _FORGET_EVERYTHING.search(text) else "memory_forget"
     if _MEMORY_LIST.search(text):

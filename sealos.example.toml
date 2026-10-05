@@ -55,6 +55,10 @@
 # Relative paths are relative to this file.
 # workspace_dir = "workspace"
 
+# Notice things worth remembering when you chat (not just when you say "remember ...") and ask you about them
+# later; nothing is saved until you say yes. true = on, false = off.
+# notice = true
+
 # IANA timezone for the clock. Leave unset to use the computer's time zone.
 # timezone = "Asia/Kolkata"
 

@@ -107,6 +107,7 @@ def isolated_sealos(request, tmp_path, monkeypatch):
     monkeypatch.setenv("SEALOS_DATA_DIR", str(data_dir))
     monkeypatch.setenv("SEALOS_USER_ID", "test-user")
     monkeypatch.setenv("SEALOS_CONFIG_FILE", str(tmp_path / "no-sealos.toml"))  # ignore the real settings file
+    monkeypatch.setenv("SEALOS_NOTICE", "off")  # noticing makes an extra model call; tests that need it turn it on
     if request.node.get_closest_marker("live_ollama") is None:
         monkeypatch.setattr(ollama_client, "chat", _blocked_ollama_chat)
         monkeypatch.setattr(ollama_client, "create_client", _blocked_ollama_client)

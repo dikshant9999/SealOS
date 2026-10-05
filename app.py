@@ -97,6 +97,8 @@ def main(*, brain_factory: Callable[[], Brain] = terminal_brain,
     print("=" * 40)
     print("SealOS v0.3")
     print("=" * 40)
+    if note := getattr(brain, "pending_note", lambda: None)():
+        print(f"\nSeal: {note}")
     try:
         while True:
             try:

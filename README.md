@@ -82,6 +82,7 @@ timezone = "Asia/Kolkata"
 | `SEALOS_WEB_SEARCH` | `web_search` | `on` | `off` / `false` disables all internet search |
 | `SEALOS_TOOL_PERMISSIONS` | `tool_permissions` | by risk | Per tool: `allow`, `ask` (Seal asks you first; a direct command counts as yes) or `block`. File: `tool_permissions = { web_search = "block" }`; environment: `web_search=block, stopwatch=ask`. By default lookups and timers are allowed and anything that sends data off your computer asks |
 | `SEALOS_WORKSPACE_DIR` | `workspace_dir` | `workspace` in your profile | The only folder the file tools (`list_files`, `read_file`) can read. They never write, and ask you before each use unless `tool_permissions` says otherwise |
+| `SEALOS_NOTICE` | `notice` | `on` | Notice things worth remembering in ordinary messages and ask you about them later ("what did you notice"). Nothing is saved until you say yes; `off` turns noticing off |
 | `SEALOS_TIMEZONE` | `timezone` | system time | IANA timezone, e.g. `Asia/Kolkata` |
 | `SEALOS_USER_ID` | `user_id` | existing legacy profile, else `default` | Which profile to load |
 | `SEALOS_DATA_DIR` | `data_dir` | `./data` | Where profiles and logs are stored |
@@ -106,6 +107,7 @@ Everything stays on your machine, under `data/users/<profile>/`:
 - `history.json` — recent conversation history
 - `history-archive/YYYY-MM.json` — older messages, kept forever
 - `memory.json` — things you asked SealOS to remember, with when and where each came from
+- `suggestions.json` — things Seal noticed and will ask you about; nothing here is used until you say yes
 - `recovery/` — preserved copies of damaged or pre-upgrade files (never deleted automatically)
 
 Logs are in `data/logs/`. Personal data and logs are git-ignored, so they are never committed. A file written by a newer SealOS version is refused and left untouched rather than overwritten.
@@ -114,7 +116,8 @@ Logs are in `data/logs/`. Personal data and logs are git-ignored, so they are ne
 
 - Local processing by default. The model runs on your computer.
 - Nothing goes to the internet unless you explicitly ask for a search, and then only the search words go.
-- Nothing is remembered unless you explicitly ask.
+- Nothing is remembered unless you explicitly ask or say yes. Seal may notice something worth remembering while you chat; it waits in `suggestions.json` until you say yes (saved) or no (deleted), and `notice = false` turns this off.
+- If something new clashes with what Seal remembers, it asks before replacing it. "Actually my age is 18" corrects a memory directly.
 - You can see and control what Seal remembers: "what do you remember about me", "how do you know my sister's name", "forget my favourite game", "forget everything" (Hindi works too, e.g. "kya yaad hai", "bhool jao"). Seal asks before deleting, and "forget everything" also deletes memory safety copies.
 - You decide which tools Seal may use: each tool can be allowed, blocked, or set to ask you first (`tool_permissions`).
 - After an answer that used tools, Seal says which ones, e.g. `(Used: calculator.)`. Every tool run is logged (tool, outcome, time taken; argument names only, never their values).
@@ -181,5 +184,5 @@ Folders such as `voice/`, `vision/`, `speaker/`, `automation/`, `api/`, `desktop
 
 - Terminal only, with no voice or graphical interface yet.
 - Answers come from a small local model and can be wrong or outdated. Ask it to "look up" current information.
-- Seal doesn't yet suggest memories on its own, notice contradictions or keep lessons from your corrections (coming in Memory 2.0).
+- Seal doesn't yet keep lessons from your corrections to its answers, or search old conversations (coming in Memory 2.0).
 - Archived history is kept but not yet searchable from inside SealOS.
