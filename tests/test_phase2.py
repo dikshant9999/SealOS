@@ -266,7 +266,7 @@ def test_terminal_explains_an_answer_that_broke_off(isolated_sealos, monkeypatch
     app.main(brain_factory=lambda: Brain(extractor=lambda _: {"memories": []}),
              health_check=lambda _s: HealthReport("ok", "ok", "h", "m"))
     output = capsys.readouterr().out
-    assert "Seal: Half an " in output and LLMTimeoutError.user_message in output
+    assert "Seal: Half an" in output and LLMTimeoutError.user_message in output
 
 
 # ---------------------------------------------------------------- honest about outdated knowledge

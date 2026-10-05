@@ -334,3 +334,46 @@ def save_extracted_memories(extracted: dict[str, Any], *, source_message: str | 
 
 def recall(category: str, key: str) -> Any | None:
     return load_memory().get(category, {}).get(key)
+
+
+def forget_memories(entries: list[tuple[str, str, Any]]) -> list[tuple[str, str, Any]]:
+    """Delete (category, key, value) memories; value None removes the whole key. Returns what was removed.
+
+    For a key holding several values (hobbies, favourite games), naming one value removes only that value.
+    """
+    memory, provenance, _ = _read_memory_document()
+    removed = []
+    for category, key, value in entries:
+        values = memory.get(category, {})
+        if key not in values:
+            continue
+        current = values[key]
+        records = provenance.get(category, {})
+        if value is not None and isinstance(current, list) and value in current and len(current) > 1:
+            current.remove(value)
+            records[key] = [record for record in records.get(key, []) if record.get("value") != value]
+            removed.append((category, key, value))
+            continue
+        removed.append((category, key, current))
+        del values[key]
+        records.pop(key, None)
+        if not values:
+            del memory[category]
+            provenance.pop(category, None)
+    if removed:
+        save_memory(memory, provenance)
+    return removed
+
+
+def forget_all_memories() -> int:
+    """Delete every memory, including memory safety copies in recovery/. Returns how many memories there were."""
+    _, memory_path = profile_paths()
+    count = sum(len(values) for values in load_memory().values())
+    save_memory({}, {})
+    recovery_dir = memory_path.parent / RECOVERY_DIR_NAME
+    for copy in recovery_dir.glob(f"{memory_path.name}.*") if recovery_dir.is_dir() else []:
+        try:
+            copy.unlink()
+        except OSError:
+            logger.warning("Could not delete the memory safety copy %s.", copy, exc_info=True)
+    return count

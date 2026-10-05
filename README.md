@@ -115,6 +115,7 @@ Logs are in `data/logs/`. Personal data and logs are git-ignored, so they are ne
 - Local processing by default. The model runs on your computer.
 - Nothing goes to the internet unless you explicitly ask for a search, and then only the search words go.
 - Nothing is remembered unless you explicitly ask.
+- You can see and control what Seal remembers: "what do you remember about me", "how do you know my sister's name", "forget my favourite game", "forget everything" (Hindi works too, e.g. "kya yaad hai", "bhool jao"). Seal asks before deleting, and "forget everything" also deletes memory safety copies.
 - You decide which tools Seal may use: each tool can be allowed, blocked, or set to ask you first (`tool_permissions`).
 - After an answer that used tools, Seal says which ones, e.g. `(Used: calculator.)`. Every tool run is logged (tool, outcome, time taken; argument names only, never their values).
 - File tools see only your workspace folder. They run in a separate process that is stopped if it takes too long, and paths that lead outside the folder are refused.
@@ -180,5 +181,5 @@ Folders such as `voice/`, `vision/`, `speaker/`, `automation/`, `api/`, `desktop
 
 - Terminal only, with no voice or graphical interface yet.
 - Answers come from a small local model and can be wrong or outdated. Ask it to "look up" current information.
-- Memories can be saved but not yet listed, explained or deleted from inside SealOS (planned for Memory 2.0).
+- Seal doesn't yet suggest memories on its own, notice contradictions or keep lessons from your corrections (coming in Memory 2.0).
 - Archived history is kept but not yet searchable from inside SealOS.

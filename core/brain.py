@@ -1,6 +1,7 @@
 """Conversation orchestration with deterministic tools ahead of LLM generation."""
 
 import logging
+import re
 from dataclasses import dataclass
 from time import perf_counter
 from typing import Callable
@@ -9,6 +10,7 @@ from commands.time_tools import SystemClock, TimerManager, Stopwatch, parse_dura
 from commands.web_search import WebSearchError, web_search
 from core.config import ConfigurationError, load_settings
 from core.context_selector import select_context
+from core import memory_commands
 from core.memory_extractor import extract_memory
 from core.memory_selector import select_memory
 from core import planner
@@ -16,10 +18,11 @@ from core.model_tools import MAX_CALLS_PER_ROUND, MAX_TOOL_ROUNDS, ToolBox, migh
 from core.prompt_builder import build_prompt, detect_reply_style
 from core.reply_cleanup import ReplyCleaner, clean_reply
 from core.router import detect_intent, extract_search_query, math_expression, may_need_current_information, needs_deep_thinking
-from core.tool_registry import ToolInputError, ToolNotAllowedError, UnknownToolError
+from core.tool_registry import Tool, ToolInputError, ToolNotAllowedError, UnknownToolError
 from core.web_context import build_web_context
 from llm.ollama_client import LLMError, generate, generate_stream
-from memory.manager import load_history, load_memory, save_extracted_memories, save_history
+from memory.manager import (forget_all_memories, forget_memories, load_history, load_memory, load_memory_provenance,
+                            save_extracted_memories, save_history)
 
 
 logger = logging.getLogger(__name__)
@@ -31,6 +34,13 @@ NOTHING_TO_REMEMBER_REPLY = "I couldn't find a clear fact to remember in that. T
 WEB_SEARCH_DISABLED_REPLY = "Web search is turned off (SEALOS_WEB_SEARCH=off), so I can't look that up."
 # Invisible characters that terminals and pipes can prepend (e.g. a UTF-8 BOM from PowerShell).
 _INVISIBLE_INPUT_CHARACTERS = dict.fromkeys(map(ord, "\ufeff\u200b\u200c\u200d\u2060"))
+
+
+MEMORY_INTENTS = {"memory_list", "memory_explain", "memory_forget", "memory_forget_all"}
+# Used only to word the yes/no question before memories are deleted.
+_FORGET_QUESTION = Tool("forget_memory", "Delete saved memories.", lambda _: None, {"what": {"type": "string"}},
+                        action=lambda arguments: arguments["what"])
+_REFERS_BACK = re.compile(r"\b(?:that|this|it|ye|yeh|isko|usko|wo|woh)\b|ये|यह|इसे|उसे")
 
 
 # Router intents answered by one tool: intent -> (tool name, arguments, or a function building them from the message).
@@ -89,7 +99,8 @@ class Brain:
     def __init__(self, *, generator=generate, extractor=extract_memory, history_loader=load_history,
                  history_saver=save_history, memory_loader=load_memory, memory_saver=save_extracted_memories,
                  searcher=web_search, clock: SystemClock | None = None, stopwatch: Stopwatch | None = None,
-                 timers: TimerManager | None = None, streamer=None, tool_streamer=None, confirm=None):
+                 timers: TimerManager | None = None, streamer=None, tool_streamer=None, confirm=None,
+                 provenance_loader=load_memory_provenance, memory_forgetter=forget_memories, memory_wiper=forget_all_memories):
         self.generator = generator
         # Streaming uses the real Ollama stream only with the real generator; injected generators are
         # replayed as a single piece so tests and alternative backends behave the same way.
@@ -102,6 +113,10 @@ class Brain:
         self.memory_loader = memory_loader
         self.memory_saver = memory_saver
         self.searcher = searcher
+        self.provenance_loader = provenance_loader
+        self.memory_forgetter = memory_forgetter
+        self.memory_wiper = memory_wiper
+        self.confirm = confirm
         settings = load_settings()
         self.clock = clock or SystemClock(settings.timezone)
         self.stopwatch = stopwatch or Stopwatch()
@@ -163,6 +178,54 @@ class Brain:
         facts = "; ".join(f"{key.replace('_', ' ')}: {value}" for _category, key, value in saved)
         return self._record_exchange(message, f"Got it. I'll remember {facts}.", history, history_available,
                                      intent="remember", remembered=tuple(saved))
+
+    def _memory_command(self, intent: str, message: str, history: list[dict], history_available: bool) -> ChatResult:
+        """List, explain or forget saved memories. Answered from the memory file only, never by the model."""
+        try:
+            memory = self.memory_loader()
+            if intent == "memory_list":
+                reply = memory_commands.list_reply(memory)
+            elif intent == "memory_forget_all":
+                reply = self._forget_everything(memory)
+            else:
+                matches = memory_commands.find_memories(memory, message)
+                if not matches and _REFERS_BACK.search(message.lower()):
+                    # "forget that" / "how do you know that": the memory mentioned in Seal's last answer.
+                    last = next((entry["content"] for entry in reversed(history) if entry.get("role") == "assistant"), "")
+                    matches = memory_commands.find_memories(memory, last)
+                if intent == "memory_explain":
+                    reply = memory_commands.explain_reply(memory, self.provenance_loader(), matches)
+                else:
+                    reply = self._forget(memory, matches)
+        except OSError:
+            logger.error("Memory command failed.", exc_info=True)
+            return ChatResult("I couldn't open my memory right now, so nothing was changed.", intent, error="MemoryError")
+        return self._record_exchange(message, reply, history, history_available, intent=intent)
+
+    def _ask(self, what: str) -> bool:
+        return self.confirm is not None and bool(self.confirm(_FORGET_QUESTION, {"what": what}))
+
+    def _forget(self, memory: dict, matches: list) -> str:
+        if not matches:
+            return "I don't have anything saved about that. Say \"what do you remember about me\" to see the list."
+        if len(matches) > 5:
+            return "That matches a lot of my memories. Tell me which one, like: forget my favourite game."
+        if not self._ask(memory_commands.forget_description(memory, matches)):
+            return "Okay, I'll keep it." if self.confirm is not None else "I need to ask you before forgetting anything, so I kept it."
+        removed = self.memory_forgetter(matches)
+        logger.info("Forgot %d memory item(s) at the user's request.", len(removed))
+        return "Done. I've forgotten " + ", ".join(
+            f"your {memory_commands.display_key(key)} ({memory_commands.show_value(value)})" for _category, key, value in removed) + "."
+
+    def _forget_everything(self, memory: dict) -> str:
+        count = len(memory_commands.all_entries(memory))
+        if not count:
+            return "I don't have anything saved about you, so there's nothing to forget."
+        if not self._ask(f"forget everything it remembers about you ({count} thing{'s' if count != 1 else ''})"):
+            return "Okay, I'll keep everything." if self.confirm is not None else "I need to ask you before forgetting anything, so I kept it."
+        self.memory_wiper()
+        logger.info("Forgot all %d memories at the user's request.", count)
+        return f"Done. I've forgotten all {count} thing{'s' if count != 1 else ''} I remembered about you."
 
     def _record_exchange(self, message: str, reply: str, history: list[dict], history_available: bool, **details) -> ChatResult:
         if not history_available:
@@ -325,6 +388,8 @@ class Brain:
             history, history_available = [], False
         if intent == "remember":
             return self._remember(message, history, history_available)
+        if intent in MEMORY_INTENTS:
+            return self._memory_command(intent, message, history, history_available)
         try:
             memory = self._timed("memory_load", self.memory_loader)
         except OSError:

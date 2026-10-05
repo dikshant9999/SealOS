@@ -25,6 +25,43 @@ _REMEMBER_COMMAND = re.compile(
 _REMEMBER_HINDI = re.compile(r"\byaad rakh(?:o|na|iye|ein|en|oge|na ki)?\b|याद रख")
 
 
+# Looking at, explaining and deleting saved memories (Memory 2.0). Checked before "remember ..." requests.
+_MEMORY_LIST = re.compile(
+    r"\bwhat (?:do|did|else do) you (?:remember|know|have saved|have stored) about me\b|\bwhat have you (?:saved|stored|remembered)\b"
+    r"|\b(?:show|list|tell)(?: me)? (?:all )?(?:of )?(?:my |your )?(?:memories|saved facts|saved memories)\b"
+    r"|\bwhat(?:'s| is) in your memory\b"
+    r"|\bmere baare (?:mein|me|main) (?:tum(?:he|hein)?|aap(?:ko)?)? ?(?:kya|kya kya) (?:yaad|pata) hai\b|\b(?:tumhe|tumhein|aapko|tujhe) kya (?:kya )?yaad hai\b"
+    r"|मेरे बारे में (?:तुम्हें |आपको )?क्या (?:क्या )?(?:याद|पता) है|(?:तुम्हें|आपको) क्या (?:क्या )?याद है"
+)
+_MEMORY_EXPLAIN = re.compile(
+    r"\b(?:how|why) do you (?:know|remember|think) (?:that|this|it|my|about me|i |i'm|what|where|when|who)"
+    r"|\bwhere did you (?:learn|get|hear|find) (?:that|this|it|my|about)\b|\bwhy did you (?:save|remember)\b"
+    r"|\b(?:tumhe|tumhein|aapko|tujhe) (?:ye |yeh |ye baat )?kaise pata\b|(?:तुम्हें|आपको) (?:ये |यह )?कैसे पता"
+)
+_MEMORY_FORGET = re.compile(
+    r"^(?:(?:hey |ok |okay )?seal[, ]+)?(?:please |can you |could you |now )?forget\b"
+    r"|\b(?:delete|erase|remove|clear)\b.*\b(?:memory|memories|from your memory|what you remember)\b"
+    r"|\bbhool ja(?:o|na|iye|ao)?\b|\bbhul ja(?:o|na|iye)?\b|भूल जा"
+)
+_FORGET_EVERYTHING = re.compile(
+    r"\b(?:everything|all (?:of )?(?:my |your |the )?(?:memories|memory|data)|all about me|(?:whole|entire) memory)\b"
+    r"|\b(?:clear|wipe|erase|delete) (?:all of |all )?your memory\s*[.!]*$"
+    r"|\bsab (?:kuch|kuchh)\b|सब कुछ"
+)
+
+
+def memory_command(text: str) -> str | None:
+    """'memory_list', 'memory_explain', 'memory_forget' or 'memory_forget_all' for memory requests, else None."""
+    text = text.lower().strip()
+    if _MEMORY_FORGET.search(text):
+        return "memory_forget_all" if _FORGET_EVERYTHING.search(text) else "memory_forget"
+    if _MEMORY_LIST.search(text):
+        return "memory_list"
+    if _MEMORY_EXPLAIN.search(text):
+        return "memory_explain"
+    return None
+
+
 def is_remember_request(text: str) -> bool:
     text = text.lower().strip()
     return bool(_REMEMBER_COMMAND.match(text) or _REMEMBER_HINDI.search(text))
@@ -185,6 +222,8 @@ def detect_intent(message: str) -> str:
         return "clock_date"
     if re.search(r"\b(what('?s| is)|tell me) (the )?(current )?time\b|\bwhat time is it\b|\btime now\b", text):
         return "world_time_unsupported" if _WORLD_TIME.search(text) else "clock_time"
+    if command := memory_command(text):
+        return command
     if is_remember_request(text):
         return "remember"
     return "web" if is_explicit_web_request(text) else "llm"

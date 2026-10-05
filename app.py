@@ -18,14 +18,20 @@ from memory.manager import PersistenceError, initialize_profile
 
 def print_reply(brain: Brain, message: str) -> None:
     """Show the answer as it is generated, then any notes."""
-    shown = []
+    shown, held = [], []  # held: line breaks and spaces at the end so far, printed only if more text follows
 
     def show(piece: str) -> None:
         if not shown:
-            print("\nSeal: ", end="", flush=True)
             piece = piece.lstrip()
+            if not piece:
+                return
+            print("\nSeal: ", end="", flush=True)
+        body = piece.rstrip()
+        if body:
+            print("".join(held) + body, end="", flush=True)
+            held.clear()
+        held.append(piece[len(body):])
         shown.append(piece)
-        print(piece, end="", flush=True)
 
     def status(note: str) -> None:
         print(f"\n({note})", flush=True)
