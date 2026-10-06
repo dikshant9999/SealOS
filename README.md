@@ -176,12 +176,12 @@ Folders such as `voice/`, `vision/`, `speaker/`, `automation/`, `api/`, `desktop
 2. **Brain / reasoning** ✓ complete
 3. **Tool system** ✓ complete
 4. **Memory 2.0** ✓ complete (inspect, explain, correct and forget memories; noticing; lessons; chat search)
-5. Situational context
-6. Proactive assistance
-7. Reliability and security (proving a request is really you: phone fingerprint, voice checks, safe remote commands), before Seal gets control of anything physical
-8. Voice (wake word, speech in/out)
-9. Physical hardware (speaker, microphones, camera with privacy shutter)
-10. Vision (for example reading a handwritten note shown to the camera)
+5. Voice on the laptop (laptop microphone and speakers: wake word, speech in and out, Hindi and Hinglish)
+6. Vision on the laptop (laptop camera: who is there, what is in front of it, reading a handwritten note; easy to switch off)
+7. Situational context (the clock, the laptop's state, and what Seal hears and sees)
+8. Proactive assistance (Seal speaks first: reminders such as "remind me on 12 October", warnings, check-ins)
+9. Reliability and security (proving a request is really you: phone fingerprint, voice checks, safe remote commands), before Seal gets control of anything physical
+10. Physical hardware (speaker, microphones, camera with privacy shutter)
 11. Automation (fan, TV, speaker and laptop over Wi-Fi/Bluetooth, laptop power-on, email, messages and phone calls on your behalf, all with your permission)
 12. Intelligent internet use
 13. Possibly a specialised Seal model
