@@ -23,7 +23,7 @@ from core.phrases import lessons_word, say, things
 from core.prompt_builder import build_prompt, detect_reply_style
 from core.reply_cleanup import ReplyCleaner, clean_reply
 from core.router import detect_intent, extract_search_query, math_expression, may_need_current_information, needs_deep_thinking
-from core.text_match import keywords
+from core.text_match import stem, keywords
 from core.tool_registry import ALLOW, Tool, ToolInputError, ToolNotAllowedError, UnknownToolError
 from core.web_context import build_web_context
 from llm.ollama_client import LLMError, generate, generate_stream
@@ -65,10 +65,10 @@ REPEATED_QUESTION_NOTE = ("\n\nThe user has just sent this same message {times} 
 
 
 def _without_repeats(context: list[dict], message: str) -> tuple[list[dict], int]:
-    """Drop earlier exchanges where the user sent this same message, and count them."""
+    """Drop earlier exchanges where the user sent this same message (or nearly), and count them."""
     kept, repeats, skip_reply = [], 0, False
     for entry in context:
-        if entry.get("role") == "user" and _same(entry.get("content", ""), message):
+        if entry.get("role") == "user" and _same_question(entry.get("content", ""), message):
             repeats, skip_reply = repeats + 1, True
             continue
         if skip_reply and entry.get("role") == "assistant":
@@ -81,6 +81,37 @@ def _without_repeats(context: list[dict], message: str) -> tuple[list[dict], int
 
 def _same(a, b) -> bool:
     return str(a).strip().casefold() == str(b).strip().casefold()
+
+
+_ARTICLES = frozenset({"the", "a", "an"})
+
+
+def _plain_words(text) -> list[str]:
+    """Lower-cased words without articles, roughly stemmed: "So when did I asked about the pizza?" -> so when did i ask about pizza."""
+    return [stem(word) for word in re.findall(r"[^\W_]+", str(text).lower().replace("'", "")) if word not in _ARTICLES]
+
+
+def _same_question(a, b) -> bool:
+    """The same message, or the same words apart from articles, endings and punctuation."""
+    if _same(a, b):
+        return True
+    words = _plain_words(a)
+    return len(words) >= 3 and words == _plain_words(b)
+
+
+def _without_searches(context: list[dict]) -> list[dict]:
+    """The conversation without earlier chat-search requests and Seal's answers to them."""
+    kept, skip_reply = [], False
+    for entry in context:
+        if entry.get("role") == "user" and chat_search.is_chat_search(entry.get("content", "")):
+            skip_reply = True
+            continue
+        if skip_reply and entry.get("role") == "assistant":
+            skip_reply = False
+            continue
+        skip_reply = False
+        kept.append(entry)
+    return kept
 
 
 def _flat(values) -> list:
@@ -131,12 +162,13 @@ class ChatResult:
     revised: bool = False  # the self-check corrected the draft
     pending_note: str | None = None  # set when the user is back after a while and Seal noticed things to ask about
     lesson_note: str | None = None  # what happened to the lesson from the user's correction of the last answer
+    when_note: str | None = None  # when the old messages a chat search found were said, if the answer left it out
 
     def notes(self) -> list[str]:
         """Short notes a plain-text interface should show after the answer."""
         used = f"(Used: {', '.join(self.tool_labels)}.)" if self.tool_labels else None
         return [note for note in (used, self.outdated_note, HISTORY_NOT_SAVED_NOTE if self.history_save_failed else None,
-                                  self.lesson_note, self.pending_note) if note]
+                                  self.when_note, self.lesson_note, self.pending_note) if note]
 
     def display_text(self) -> str:
         """Text for plain-text interfaces: the answer plus any notes."""
@@ -731,7 +763,7 @@ class Brain:
                 return self._call_memory_tool(MEMORY_TOOLS[intent], message, intent)
             finally:
                 self._turn = ([], False)
-        past_chats = None
+        past_chats, found = None, []
         if intent == "chat_search":
             topic, period = chat_search.parse_request(message)
             if not keywords(topic):
@@ -750,7 +782,8 @@ class Brain:
                 period_words = chat_search.describe_period(period)
                 reply = self._say("search_none", topic=topic, period=self._say("search_period", period=period_words) if period_words else "")
                 return self._record_exchange(message, reply, history, history_available, intent=intent)
-            past_chats = chat_search.format_excerpts(matches)
+            found = matches
+            past_chats = chat_search.format_excerpts(matches, self.clock.now())
         try:
             memory = self._timed("memory_load", self.memory_loader)
         except OSError:
@@ -784,8 +817,15 @@ class Brain:
         previous_question = next((entry["content"] for entry in reversed(history) if entry.get("role") == "user"), "")
         previous_answer = next((entry["content"] for entry in reversed(history) if entry.get("role") == "assistant"), "")
         context, asked_before = _without_repeats(select_context(history, message), message)
+        if past_chats is not None:
+            # Earlier answers to searches can be wrong (a made-up date); the excerpts are the truth, so hide them.
+            context = _without_searches(context)
+        try:
+            now = self.clock.now()
+        except Exception:  # an unusable time zone must not stop the answer
+            now = None
         prompt = self._timed("prompt_build", lambda: build_prompt(relevant_memory, context, message, web_context,
-                                                                     self.reply_language, noted, lessons, past_chats))
+                                                                     self.reply_language, noted, lessons, past_chats, now))
         if asked_before:
             # A small model copies its earlier answer word for word when it can see it; this keeps replies fresh.
             prompt[0] = {**prompt[0], "content": prompt[0]["content"] + REPEATED_QUESTION_NOTE.format(times=asked_before + 1)}
@@ -840,6 +880,10 @@ class Brain:
                                        streamed=bool(delivered), used_thinking=think, outdated_note=outdated,
                                        tools_used=tuple(tools_used), tool_labels=self._tool_labels(tools_used),
                                        used_planning=planned, revised=any(revised))
+        if found and not chat_search.says_when(reply, found, now := self.clock.now()):
+            # The model often leaves out the date; the user asked "when", so Seal adds it from the saved history.
+            if when := chat_search.when_summary(found, now, self._style):
+                result = replace(result, when_note=self._say("search_when", when=when))
         if correcting_answer and previous_answer:
             result = replace(result, lesson_note=self._learn_from_correction(message, previous_question, previous_answer))
         return result

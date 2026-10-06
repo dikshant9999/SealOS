@@ -15,28 +15,31 @@ MAX_RESULTS = 6
 MAX_EXCERPT_CHARS = 400
 
 _REQUEST = re.compile(
-    r"\bwhat (?:did|have|was) (?:i|we) (?:say|said|tell|told|mention|mentioned|write|wrote|talk|talked|discuss|discussed|saying|talking)"
+    r"\bwhat (?:did|have|was) (?:i|we) (?:say|said|tell|told|mention|mentioned|write|wrote|talk|talked|discuss|discussed|saying|talking|ask|asked|asking)"
     r"(?: you| to you)?(?: anything)? (?:about|regarding|on)\b"
-    r"|\b(?:did|have) (?:i|we) (?:ever )?(?:say|said|tell|told|mention|mentioned|talk|talked|speak|spoken|chat|chatted|discuss|discussed)"
+    r"|\b(?:did|have) (?:i|we) (?:ever )?(?:say|said|tell|told|mention|mentioned|talk|talked|speak|spoken|chat|chatted|discuss|discussed|ask|asked)"
     r"(?: you| to you)?(?: anything)? (?:about|regarding)\b"
-    r"|\bwhen did (?:i|we) (?:last )?(?:say|tell|mention|talk|speak|chat|discuss)(?: you| to you)?(?: anything)? (?:about|regarding)?\b"
+    r"|\bwhen did (?:i|we) (?:last |first )?(?:say|said|tell|told|mention|mentioned|talk|talked|speak|chat|discuss|ask|asked)(?: you| to you)?(?: anything)? (?:about|regarding)?\b"
     r"|\b(?:search|look through|look in|check|go through) (?:our|my|the|your) (?:old |past |previous )?"
     r"(?:chats?|conversations?|chat history|history|messages)\b"
     r"|\bfind (?:where|when) (?:i|we) (?:said|mentioned|talked about|told you about)\b"
-    r"|\bmaine .*\b(?:ke|ki) (?:baare|bare) (?:mein|me|main) (?:kya|kab) (?:kaha|bola|bataya|likha)\b"
+    r"|\b(?:remember|recall) (?:the time )?when (?:i|we) (?:ask|asked|say|said|tell|told|mention|mentioned|talk|talked)\b"
+    r"|\bwhen (?:i|we) (?:last |first )?(?:asked|said|told|mentioned|talked)(?: you| to you)?(?: anything)? (?:about|regarding)\b"
+    r"|\bwhat (?:date|day|time)\b.*\b(?:i|we) (?:ask|asked|say|said|tell|told|mention|mentioned|talk|talked)\b.*\babout\b"
+    r"|\bmaine .*\b(?:ke|ki) (?:baare|bare) (?:mein|me|main) (?:kya|kab) (?:kaha|bola|bataya|likha|pucha|poocha|puchha)\b"
     r"|\b(?:humne|hamne|maine) .*\b(?:ke|ki) (?:baare|bare) (?:mein|me|main) (?:kab|kya) baat\b"
     r"|\bpurani (?:baat(?:on|ein)?|chats?) (?:mein|me) (?:dhoondo|dhundo|dekho)\b"
-    r"|मैंने .*(?:के|की) बारे में (?:क्या|कब) (?:कहा|बोला|बताया|लिखा)|(?:हमने|मैंने) .*(?:के|की) बारे में (?:कब|क्या) बात"
+    r"|मैंने .*(?:के|की) बारे में (?:क्या|कब) (?:कहा|बोला|बताया|लिखा|पूछा)|(?:हमने|मैंने) .*(?:के|की) बारे में (?:कब|क्या) बात"
 )
 # Words of the request itself, removed to leave the topic.
 _REQUEST_WORDS = re.compile(
     r"\b(?:search|look through|look in|check|go through|find|where|when|what|did|have|ever|last|i|we|say|said|tell|told|mention"
-    r"|mentioned|write|wrote|talk|talked|discuss|discussed|speak|spoken|chat|chatted|saying|talking|you|to|anything|about|regarding"
+    r"|mentioned|write|wrote|talk|talked|discuss|discussed|speak|spoken|chat|chatted|saying|talking|ask|asked|asking|first|so|then|remember|recall|time|you|to|anything|about|regarding|this|that"
     r"|our|my|the|your|old|past|previous|chats?|conversations?|history|messages|for|maine|humne|hamne|ke|ki|baare|bare|mein|me|main"
-    r"|kya|kab|kaha|bola|bataya|likha|baat|purani|baaton|baatein|dhoondo|dhundo|dekho|tha|thi|hai)\b"
+    r"|kya|kab|kaha|bola|bataya|likha|pucha|poocha|puchha|baat|purani|baaton|baatein|dhoondo|dhundo|dekho|tha|thi|hai)\b"
 )
 
-_HINDI_REQUEST_WORDS = frozenset("के की बारे में मैंने हमने क्या कब कहा बोला बताया लिखा बात था थी है".split())
+_HINDI_REQUEST_WORDS = frozenset("के की बारे में मैंने हमने क्या कब कहा बोला बताया लिखा पूछा बात था थी है".split())
 
 # Periods, with what each covers (see period_range).
 _PERIODS = [
@@ -69,6 +72,9 @@ def parse_request(text: str) -> tuple[str, str | None]:
                 period = name
                 lowered = lowered[:match.start()] + " " + lowered[match.end():]
                 break
+    # "... tell me on what date I asked you about pizza": the topic is what comes after the last "about".
+    if (about := list(re.finditer(r"\babout\b", lowered))) and lowered[about[-1].end():].strip():
+        lowered = lowered[about[-1].end():]
     topic = _REQUEST_WORDS.sub(" ", lowered)
     topic = re.sub(r"[^\w\s'" + chr(0x0900) + "-" + chr(0x097F) + "-]", " ", topic)
     return " ".join(word for word in topic.split() if word not in _HINDI_REQUEST_WORDS and word not in STOP_WORDS), period
@@ -166,11 +172,29 @@ def _short(text: str) -> str:
     return text if len(text) <= MAX_EXCERPT_CHARS else text[:MAX_EXCERPT_CHARS].rsplit(" ", 1)[0] + " ..."
 
 
-def format_excerpts(matches: list[Match]) -> str:
+_TODAY = {None: "today at {time}", "hinglish": "aaj {time} baje", "devanagari": "आज {time} बजे"}
+_YESTERDAY = {None: "yesterday at {time}", "hinglish": "kal {time} baje", "devanagari": "कल {time} बजे"}
+_ON_DATE = {None: "{weekday} {day} {month} {year} at {time}", "hinglish": "{weekday} {day} {month} {year}, {time} baje",
+            "devanagari": "{weekday} {day} {month} {year}, {time} बजे"}
+
+
+def describe_when(moment: datetime, now: datetime | None = None, style: str | None = None) -> str:
+    """When a message was sent, as people say it: "today at 14:41", "yesterday at 09:10" or "Friday 2 October 2026 at 12:00"."""
+    time = moment.strftime("%H:%M")
+    if now is not None:
+        days = (now.date() - moment.date()).days
+        if days == 0:
+            return _TODAY.get(style, _TODAY[None]).format(time=time)
+        if days == 1:
+            return _YESTERDAY.get(style, _YESTERDAY[None]).format(time=time)
+    return _ON_DATE.get(style, _ON_DATE[None]).format(weekday=moment.strftime("%A"), day=moment.day, month=moment.strftime("%B"),
+                                                      year=moment.year, time=time)
+
+
+def format_excerpts(matches: list[Match], now: datetime | None = None) -> str:
     lines = []
     for match in matches:
-        when = f"{match.said_at.strftime('%A')} {match.said_at.day} {match.said_at.strftime('%B %Y, %H:%M')}" if match.said_at \
-            else "date not recorded"
+        when = describe_when(match.said_at, now) if match.said_at else "date not recorded"
         if match.role == "user":
             lines.append(f"[{when}] The user said: {_short(match.text)}")
             if match.reply:
@@ -178,3 +202,40 @@ def format_excerpts(matches: list[Match]) -> str:
         else:
             lines.append(f"[{when}] You (Seal) said: {_short(match.text)}")
     return "\n".join(lines)
+
+
+_RELATIVE_DAY_WORDS = {0: ("today", "aaj", "आज"), 1: ("yesterday", "kal", "कल")}
+_MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november",
+           "december")
+_DAY_MONTH = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)?(?: of)? (" + "|".join(_MONTHS) + r")\b"
+                        r"|\b(" + "|".join(_MONTHS) + r") (\d{1,2})(?:st|nd|rd|th)?\b")
+
+
+def _dates_in(text: str) -> set[tuple[int, int]]:
+    """(day, month) pairs written in a reply, such as "12th October" or "October 12"."""
+    found = set()
+    for match in _DAY_MONTH.finditer(text):
+        day, month = (match.group(1), match.group(2)) if match.group(1) else (match.group(4), match.group(3))
+        found.add((int(day), _MONTHS.index(month) + 1))
+    return found
+
+
+def says_when(reply: str, matches: list[Match], now: datetime) -> bool:
+    """True when the reply says when one of the dated matches was said (a time, day or date) and names no other date."""
+    text = reply.lower()
+    dated = [match.said_at for match in matches if match.said_at is not None]
+    if _dates_in(text) - {(moment.day, moment.month) for moment in dated}:
+        return False  # it names a date that none of the found messages has: a made-up date
+    for moment in dated:
+        clues = [moment.strftime("%H:%M"), f"{moment.hour % 12 or 12}:{moment.minute:02d}", moment.strftime("%A").lower()]
+        clues += _RELATIVE_DAY_WORDS.get((now.date() - moment.date()).days, ())
+        if (moment.day, moment.month) in _dates_in(text) or \
+                any(re.search(r"(?<!\w)" + re.escape(clue) + r"(?!\w)", text) for clue in clues):
+            return True
+    return False
+
+
+def when_summary(matches: list[Match], now: datetime, style: str | None = None) -> str | None:
+    """The times of the dated matches, newest first, for a note under the answer; None if none is dated."""
+    moments = sorted({match.said_at for match in matches if match.said_at is not None}, reverse=True)[:3]
+    return ", ".join(describe_when(moment, now, style) for moment in moments) or None

@@ -19,7 +19,7 @@ MAX_LESSON_CHARS = 300
 _CORRECTION = re.compile(
     r"^(?:(?:no|nope|nah|wrong|incorrect|not quite|not really|actually)\b[,.!]*\s*"
     r"|(?:that'?s|that is|this is|it'?s|you'?re|you are|your answer is)\s+(?:wrong|not right|not correct|incorrect|not true|mistaken)\b"
-    r"|you (?:got|have) (?:it|that|this) wrong\b|that'?s not (?:it|what|how|true|right|correct)\b"
+    r"|(?:you were|you've been|you have been) (?:wrong|mistaken|incorrect)\b|you (?:got|have) (?:it|that|this|the \w+) wrong\b|that'?s not (?:it|what|how|true|right|correct)\b"
     r"|(?:nahi|nahin|galat)\b[,.!]*\s*|(?:ye|yeh|ji nahi|bilkul) galat\b|galat (?:hai|jawab|answer)\b)"
     + r"|^(?:नहीं|गलत|ग़लत)|(?:यह|ये) (?:गलत|ग़लत) है"
 )

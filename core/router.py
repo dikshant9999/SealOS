@@ -32,8 +32,8 @@ _MEMORY_LIST = re.compile(
     r"\bwhat (?:do|did|else do) you (?:remember|know|have saved|have stored) about me\b|\bwhat have you (?:saved|stored|remembered)\b"
     r"|\b(?:show|list|tell)(?: me)? (?:all )?(?:of )?(?:my |your )?(?:memories|saved facts|saved memories)\b"
     r"|\bwhat(?:'s| is) in your memory\b"
-    r"|\bmere baare (?:mein|me|main) (?:tum(?:he|hein)?|aap(?:ko)?)? ?(?:kya|kya kya) (?:yaad|pata) hai\b|\b(?:tumhe|tumhein|aapko|tujhe) kya (?:kya )?yaad hai\b"
-    r"|मेरे बारे में (?:तुम्हें |आपको )?क्या (?:क्या )?(?:याद|पता) है|(?:तुम्हें|आपको) क्या (?:क्या )?याद है"
+    r"|\bmere baare (?:mein|me|main) (?:tum(?:he|hein)?|aap(?:ko)?)? ?(?:kya|kya kya) (?:yaad|pata) ha(?:i|in|e)\b|\b(?:tumhe|tumhein|tumko|aapko|tujhe) kya (?:kya )?yaad ha(?:i|in|e)\b"
+    r"|मेरे बारे में (?:तुम्हें |आपको )?क्या (?:क्या )?(?:याद|पता) हैं?|(?:तुम्हें|आपको) क्या (?:क्या )?याद हैं?"
 )
 _MEMORY_EXPLAIN = re.compile(
     r"\b(?:how|why) do you (?:know|remember|think) (?:that|this|it|my|about me|i |i'm|what|where|when|who)"
@@ -75,7 +75,7 @@ _MEMORY_SAVED_CHECK = re.compile(
 )
 # Lessons Seal learned from the user's corrections of its answers.
 _LESSONS_LIST = re.compile(
-    r"\bwhat (?:have|did) you learn(?:ed|t)?\b(?! about me)|\b(?:show|list|tell)(?: me)?(?: all)?(?: of)?(?: your| my| the)? lessons\b"
+    r"\bwhat (?:have|did) you learn(?:ed|t)?\b(?! about me)|\b(?:did|have) you (?:learn|learned|learnt) (?:anything|something)\b|\b(?:show|list|tell)(?: me)?(?: all)?(?: of)?(?: your| my| the)? lessons\b"
     r"|\bwhat lessons\b|\bkya (?:kya )?seekha\b|\bsabak (?:dikhao|batao)\b|क्या (?:क्या )?सीखा|सबक (?:दिखाओ|बताओ)"
 )
 _LESSON_FORGET = re.compile(

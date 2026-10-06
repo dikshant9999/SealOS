@@ -117,6 +117,8 @@ def test_devanagari_messages_get_everyday_hindi():
     assert "everyday spoken Hindi" in build_prompt({}, [], "आसमान नीला क्यों है?")[0]["content"]
 
 
-def test_english_messages_and_fixed_languages_get_no_style_override():
-    assert "Reply style for this message" not in build_prompt({}, [], "tell me a joke")[0]["content"]
+def test_english_messages_ask_for_english_and_fixed_languages_get_no_style_override():
+    # After a Hinglish chat, an English message must get an English answer.
+    assert "The user wrote this message in English" in build_prompt({}, [], "yk pizza is cheesy?")[0]["content"]
+    assert "Reply style for this message" not in build_prompt({}, [], "ok")[0]["content"]
     assert "Reply style for this message" not in build_prompt({}, [], "mujhe joke sunao yaar", language="English")[0]["content"]

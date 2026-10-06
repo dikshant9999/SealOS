@@ -9,6 +9,8 @@ is dropped only if nothing but other sign-offs follows it.
 
 import re
 
+from core.prompt_builder import detect_reply_style
+
 _SIGN_OFFS = (
     "let me know", "feel free to", "hope this helps", "i hope this helps", "hope that helps", "i hope that helps",
     "if you have any", "if you need any", "if you need anything", "if you'd like", "if you would like",
@@ -25,6 +27,28 @@ _ITALIC = re.compile(r"(?<![\s\d*])\*(?![\d*])|(?<![\d*])\*(?=[^\s\d*])")
 _EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]+")
 _HELD_TAIL = re.compile(r"(?:[.!?][\"')\]]*|\*{0,2}\$|\*{1,2})?$")
 
+# In Hindi and Hinglish Seal always says "aap" to the user; the models sometimes slip into "tum" anyway.
+_DEVANAGARI = chr(0x0900) + "-" + chr(0x097F)
+_TUM_TO_AAP = {
+    "tumhara": "aapka", "tumhare": "aapke", "tumhari": "aapki", "tumhe": "aapko", "tumhein": "aapko", "tumhen": "aapko",
+    "tumko": "aapko", "tumne": "aapne", "tumse": "aapse", "tumpe": "aap par", "tumpar": "aap par", "tum": "aap",
+    "tera": "aapka", "tere": "aapke", "teri": "aapki", "tujhe": "aapko", "tujhko": "aapko", "tujhse": "aapse",
+    "तुम्हारा": "आपका", "तुम्हारे": "आपके", "तुम्हारी": "आपकी", "तुम्हें": "आपको", "तुम्हे": "आपको", "तुमको": "आपको",
+    "तुमने": "आपने", "तुमसे": "आपसे", "तुम": "आप", "तेरा": "आपका", "तेरे": "आपके", "तेरी": "आपकी", "तुझे": "आपको",
+}
+_TUM = re.compile(r"(?<![\w" + _DEVANAGARI + r"])(" + "|".join(sorted(_TUM_TO_AAP, key=len, reverse=True)) + r")(?![\w" + _DEVANAGARI + r"])",
+                  re.IGNORECASE)
+# The end of a word that may continue in the next piece ("tum" + "hara").
+_WORD_TAIL = re.compile(r"[\w" + _DEVANAGARI + r"]+$")
+
+
+def _to_aap(text: str) -> str:
+    def replace(match: re.Match) -> str:
+        word = _TUM_TO_AAP[match.group(1).lower()]
+        return word[0].upper() + word[1:] if match.group(1)[0].isupper() else word
+    # "Aap, tum mujhe ..." would become "Aap, aap mujhe ...".
+    return re.sub(r"\b(aap),? aap\b", r"\1", _TUM.sub(replace, text), flags=re.IGNORECASE)
+
 
 def _starts_like_sign_off(text: str) -> bool:
     """True if this sentence start could still become a sign-off as more text arrives."""
@@ -40,6 +64,7 @@ def _is_sign_off(sentence: str) -> bool:
 class ReplyCleaner:
     def __init__(self, message: str):
         self.strip_dollars = not _CURRENCY_WORDS.search(message)
+        self.respectful = detect_reply_style(message) is not None  # Hindi or Hinglish: "aap", never "tum"
         self._pending = ""  # text not yet passed on
         self._held = ""  # complete sign-off sentences that may still be followed by real content
         self._sentence_started = False  # the current sentence's start was already passed on
@@ -51,6 +76,8 @@ class ReplyCleaner:
         text = _EMOJI.sub("", text)
         if self.strip_dollars:
             text = _DOLLAR_BEFORE_NUMBER.sub("", text)
+        if self.respectful:
+            text = _to_aap(text)
         if text.strip():
             self._released_any = True
         self._last = text[-1:] or self._last
@@ -73,6 +100,8 @@ class ReplyCleaner:
         if self._pending and (self._sentence_started or not _starts_like_sign_off(self._pending)):
             # Keep back what the next piece may change: a "$" before a number, half of "**", or a sentence end.
             keep = _HELD_TAIL.search(self._pending).group()
+            if self.respectful and not keep and (word := _WORD_TAIL.search(self._pending)):
+                keep = word.group()  # a word cut in half cannot be checked for "tum" yet
             text, self._pending = self._pending[:len(self._pending) - len(keep)], keep
             if text.strip() or not self._held:
                 out.append(self._held + text)
