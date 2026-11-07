@@ -42,7 +42,19 @@ CONFIG_FILE_KEYS = {
     "tool_permissions": "SEALOS_TOOL_PERMISSIONS",
     "workspace_dir": "SEALOS_WORKSPACE_DIR",
     "notice": "SEALOS_NOTICE",
+    "voice_engine": "SEALOS_VOICE_ENGINE",
+    "voice_english": "SEALOS_VOICE_ENGLISH",
+    "voice_hindi": "SEALOS_VOICE_HINDI",
+    "voice_speed": "SEALOS_VOICE_SPEED",
+    "voice_dir": "SEALOS_VOICE_DIR",
+    "speech_model": "SEALOS_SPEECH_MODEL",
+    "speech_device": "SEALOS_SPEECH_DEVICE",
+    "speech_language": "SEALOS_SPEECH_LANGUAGE",
+    "wake_phrases": "SEALOS_WAKE_PHRASES",
+    "wake_model": "SEALOS_WAKE_MODEL",
 }
+DEFAULT_WAKE_PHRASES = ("hey seal", "wake up seal", "seal wake up", "i'm home seal", "daddy's home seal")
+VOICE_ENGINES = ("auto", "kokoro", "piper", "windows", "off")
 
 
 class ConfigurationError(ValueError):
@@ -73,6 +85,17 @@ class Settings:
     tool_permissions: dict[str, str] = field(default_factory=dict)  # per-tool "allow" / "ask" / "block" overrides
     workspace_dir: Path | None = None  # the only folder the file tools can see; None turns them off
     notice_enabled: bool = True  # notice facts worth remembering and ask about them later
+    # Voice mode (python app.py --voice). See voice/ and sealos.example.toml.
+    voice_engine: str = "auto"  # which text-to-speech engine speaks the replies
+    voice_english: str | None = None  # voice name for English replies; None: the engine's default
+    voice_hindi: str | None = None  # voice name for Hindi replies; None: the engine's default
+    voice_speed: float = 1.0
+    voice_dir: Path | None = None  # where voice model files are kept; None: <data_dir>/voices
+    speech_model: str = "small"  # Whisper model that turns speech into text
+    speech_device: str = "cpu"  # "cpu" keeps the graphics card free for the language models
+    speech_language: str | None = None  # None: detect; "en" or "hi" fixes it
+    wake_phrases: tuple[str, ...] = DEFAULT_WAKE_PHRASES  # what wakes Seal up in hands-free mode
+    wake_model: str = "tiny"  # small, fast Whisper model that listens for the wake phrases
 
 
 def _validate_user_id(user_id: str, users_dir: Path) -> str:
@@ -153,13 +176,18 @@ def read_config_file(path: Path) -> dict[str, str]:
                 raise ConfigurationError(f"Each entry under [tool_permissions] in {path.name} must be \"allow\", \"ask\" or \"block\".")
             values[CONFIG_FILE_KEYS[key]] = ", ".join(f"{name}={policy}" for name, policy in value.items())
             continue
+        if key == "wake_phrases" and isinstance(value, list):
+            if not all(isinstance(phrase, str) for phrase in value):
+                raise ConfigurationError(f"wake_phrases in {path.name} must be a list of phrases in quotes.")
+            values[CONFIG_FILE_KEYS[key]] = ", ".join(value)
+            continue
         if isinstance(value, bool):
             text = ("on" if value else "off") if key in {"web_search", "think", "tools", "planning", "notice"} else ("true" if value else "false")
         elif isinstance(value, (int, float, str)):
             text = str(value)
         else:
             raise ConfigurationError(f"Setting '{key}' in {path.name} must be text, a number or true/false.")
-        if key in ("data_dir", "workspace_dir") and text.strip():
+        if key in ("data_dir", "workspace_dir", "voice_dir") and text.strip():
             text = str((path.parent / text).resolve())
         values[CONFIG_FILE_KEYS[key]] = text
     return values
@@ -197,6 +225,53 @@ def _reply_language(environment: Mapping[str, str]) -> str | None:
     if len(value) > 30 or not all(char == " " or unicodedata.category(char)[0] in "LM" for char in value):
         raise ConfigurationError("SEALOS_LANGUAGE must be 'auto' or a language name such as 'Hindi' or 'English'.")
     return value
+
+
+def _choice(environment: Mapping[str, str], name: str, choices: tuple[str, ...], default: str) -> str:
+    value = environment.get(name, "").strip().lower() or default
+    if value not in choices:
+        raise ConfigurationError(f"{name} must be one of: {', '.join(choices)}.")
+    return value
+
+
+def _name(environment: Mapping[str, str], name: str) -> str | None:
+    """A model or voice name: letters, digits and - _ . : only, since it becomes part of a file name."""
+    value = environment.get(name, "").strip()
+    if not value:
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}", value):
+        raise ConfigurationError(f"{name} must be a plain name such as 'bm_george' or 'en_GB-alan-medium'.")
+    return value
+
+
+def _voice_speed(environment: Mapping[str, str]) -> float:
+    try:
+        speed = float(environment.get("SEALOS_VOICE_SPEED", "1.0"))
+    except ValueError as error:
+        raise ConfigurationError("SEALOS_VOICE_SPEED must be a number.") from error
+    if not 0.5 <= speed <= 2:
+        raise ConfigurationError("SEALOS_VOICE_SPEED must be between 0.5 and 2.")
+    return speed
+
+
+def _speech_language(environment: Mapping[str, str]) -> str | None:
+    value = environment.get("SEALOS_SPEECH_LANGUAGE", "").strip().lower()
+    if value in {"", "auto"}:
+        return None
+    if not re.fullmatch(r"[a-z]{2,3}", value):
+        raise ConfigurationError("SEALOS_SPEECH_LANGUAGE must be 'auto' or a language code such as 'en' or 'hi'.")
+    return value
+
+
+def _wake_phrases(environment: Mapping[str, str]) -> tuple[str, ...]:
+    raw = environment.get("SEALOS_WAKE_PHRASES", "")
+    if not raw.strip():
+        return DEFAULT_WAKE_PHRASES
+    phrases = tuple(dict.fromkeys(" ".join(phrase.lower().split()) for phrase in raw.split(",") if phrase.strip()))
+    if not phrases or any(len(phrase) > 60 or len(phrase.split()) < 2 for phrase in phrases):
+        raise ConfigurationError("SEALOS_WAKE_PHRASES must be a comma-separated list of phrases of at least two words, "
+                                 "such as 'hey seal, wake up seal'.")
+    return phrases
 
 
 def _think_mode(environment: Mapping[str, str]) -> str:
@@ -281,4 +356,15 @@ def load_settings(*, base_dir: Path | None = None, environ: Mapping[str, str] | 
         else (users_dir / user_id / "workspace").resolve(),
         # Notice facts worth remembering in ordinary messages; they wait for the user's yes before being saved.
         notice_enabled=_switch(environment, "SEALOS_NOTICE", True),
+        voice_engine=_choice(environment, "SEALOS_VOICE_ENGINE", VOICE_ENGINES, "auto"),
+        voice_english=_name(environment, "SEALOS_VOICE_ENGLISH"),
+        voice_hindi=_name(environment, "SEALOS_VOICE_HINDI"),
+        voice_speed=_voice_speed(environment),
+        voice_dir=Path(folder).expanduser().resolve() if (folder := environment.get("SEALOS_VOICE_DIR", "").strip())
+        else data_dir / "voices",
+        speech_model=_name(environment, "SEALOS_SPEECH_MODEL") or "small",
+        speech_device=_choice(environment, "SEALOS_SPEECH_DEVICE", ("cpu", "cuda", "auto"), "cpu"),
+        speech_language=_speech_language(environment),
+        wake_phrases=_wake_phrases(environment),
+        wake_model=_name(environment, "SEALOS_WAKE_MODEL") or "tiny",
     )

@@ -1,0 +1,170 @@
+"""Voice mode: talk to Seal with the laptop's microphone and hear the answer.
+
+Push-to-talk (default): press Enter and speak; Seal stops listening when you go quiet. Typing a message works too.
+Hands-free (--hands-free): Seal waits for a wake phrase such as "hey seal" and then listens.
+"""
+
+import logging
+from typing import Callable
+
+from voice.listen import ListenSettings
+from voice.speak import SpeechQueue
+from voice.text import SpeechSplitter
+from voice.wake import greeting_for, match_wake_phrase
+
+logger = logging.getLogger(__name__)
+
+EXIT_WORDS = {"exit", "quit", "goodbye seal", "bye seal", "go to sleep seal", "seal go to sleep"}
+
+
+def _is_exit(text: str) -> bool:
+    return " ".join(text.lower().replace(",", " ").replace(".", " ").replace("!", " ").split()) in EXIT_WORDS
+
+
+class VoiceSession:
+    def __init__(self, brain, hear: Callable[[], object], transcriber, speech: SpeechQueue | None,
+                 show: Callable[[str], None] = print, clock=None):
+        self.brain, self.hear, self.transcriber, self.speech = brain, hear, transcriber, speech
+        self.show, self.clock = show, clock
+
+    def say(self, text: str) -> None:
+        """Print and speak a line Seal says on its own (not a model answer)."""
+        self.show(f"\nSeal: {text}")
+        if self.speech is not None:
+            self.speech.say(text)
+            self.speech.wait()
+
+    def listen_once(self) -> str:
+        """Record one utterance and return it as text ("" if nothing was understood)."""
+        self.show("\n(Listening... speak now)")
+        audio = self.hear()
+        if audio is None:
+            return ""
+        self.show("(Got it.)")
+        text, _language = self.transcriber.transcribe(audio)
+        return text.strip()
+
+    def answer(self, message: str) -> None:
+        """Ask the brain and speak the answer sentence by sentence as it streams in."""
+        splitter, shown = SpeechSplitter(), []
+
+        def on_text(piece: str) -> None:
+            if not shown:
+                piece = piece.lstrip()
+                if not piece:
+                    return
+                self.show_inline("\nSeal: ")
+            shown.append(piece)
+            self.show_inline(piece)
+            if self.speech is not None:
+                for sentence in splitter.feed(piece):
+                    self.speech.say(sentence)
+
+        result = self.brain.respond(message, on_text=on_text, on_status=lambda note: self.show(f"\n({note})"))
+        if not result.streamed:  # answered without streaming (a built-in command, or an error)
+            text = result.text
+            self.show(f"\nSeal: {text}")
+            if self.speech is not None:
+                for sentence in splitter.feed(text + "\n"):
+                    self.speech.say(sentence)
+        else:
+            self.show("")
+        if self.speech is not None:
+            for sentence in splitter.finish():
+                self.speech.say(sentence)
+        for note in result.notes():
+            self.show(f"\n{note}")  # notes such as "(Used: calculator.)" are shown, not spoken
+        if self.speech is not None:
+            self.speech.wait()  # don't listen while Seal is still talking, or it hears itself
+
+    def show_inline(self, text: str) -> None:
+        print(text, end="", flush=True) if self.show is print else self.show(text)
+
+    def push_to_talk(self, read: Callable[[str], str] = input) -> int:
+        """Enter = speak, typed text = a normal message, "quit" = leave."""
+        self.show("\n(Voice mode. Press Enter and speak, or type a message. Say or type 'quit' to leave.)")
+        while True:
+            try:
+                typed = read("\nYou (Enter to talk): ").strip()
+            except EOFError:
+                return 0
+            message = typed or self.listen_once()
+            if not message:
+                self.show("\n(I didn't catch that.)")
+                continue
+            if not typed:
+                self.show(f"You said: {message}")
+            if _is_exit(message):
+                self.say("Goodbye, sir.")
+                return 0
+            self.answer(message)
+
+    def hands_free(self, wake_transcriber, phrases, hear_any: Callable[[], object]) -> int:
+        """Wait for a wake phrase, then take a request. Runs until a goodbye phrase or Ctrl+C."""
+        self.show(f"\n(Hands-free. Say one of: {', '.join(phrases)}. Press Ctrl+C to stop.)")
+        while True:
+            audio = hear_any()
+            if audio is None:
+                continue
+            heard, _language = wake_transcriber.transcribe(audio)
+            found = match_wake_phrase(heard, phrases)
+            if found is None:
+                continue  # someone talking, not to Seal
+            phrase, request = found
+            logger.info("Woken by %r.", phrase)
+            if len(request.split()) >= 2:  # "hey seal, what's the time" in one breath
+                self.show(f"\nYou said: {request}")
+                message = request
+            else:
+                hour = self.clock.now().hour if self.clock is not None else 12
+                self.say(greeting_for(phrase, hour))
+                message = self.listen_once()
+                if not message:
+                    continue
+                self.show(f"You said: {message}")
+            if _is_exit(message):
+                self.say("Goodbye, sir.")
+                return 0
+            self.answer(message)
+
+
+def run_voice(brain, settings, *, hands_free: bool = False) -> int:
+    """Set up the microphone, Whisper and the voice, then talk. Missing pieces are explained, not crashed on."""
+    from voice.listen import Microphone
+    from voice.speak import VoiceUnavailable, make_speaker
+    from voice.transcribe import WhisperTranscriber
+    try:
+        microphone = Microphone()
+    except (ImportError, OSError) as error:
+        print(f"Voice mode needs a microphone and the voice extras ({error}). "
+              "Install them with: python -m pip install -r requirements-voice.txt")
+        return 1
+    try:
+        print(f"(Loading the speech model '{settings.speech_model}'. The first time it downloads, which can take a few minutes.)")
+        transcriber = WhisperTranscriber(settings.speech_model, settings.speech_device, settings.speech_language)
+        wake_transcriber = WhisperTranscriber(settings.wake_model, settings.speech_device, settings.speech_language) \
+            if hands_free else None
+    except ImportError:
+        print("Voice mode needs faster-whisper. Install the extras with: python -m pip install -r requirements-voice.txt")
+        return 1
+    try:
+        speaker = make_speaker(settings)
+    except VoiceUnavailable as error:
+        print(f"(Seal will answer in text only: {error})")
+        speaker = None
+    speech = SpeechQueue(speaker) if speaker is not None else None
+    if speaker is not None:
+        print(f"(Voice: {speaker.name}.)")
+    session = VoiceSession(brain, microphone.listen, transcriber, speech, clock=getattr(brain, "clock", None))
+    try:
+        if hands_free:
+            waiting = ListenSettings(start_timeout=10 ** 9, max_seconds=12)
+            return session.hands_free(wake_transcriber, settings.wake_phrases, lambda: microphone.listen(waiting))
+        return session.push_to_talk()
+    except KeyboardInterrupt:
+        print("\nSeal: Goodbye.")
+        return 0
+    finally:
+        if speech is not None:
+            speech.close()
+        microphone.close()

@@ -66,8 +66,17 @@ def terminal_brain() -> Brain:
     return Brain(confirm=ask_permission)
 
 
-def main(*, brain_factory: Callable[[], Brain] = terminal_brain,
+USAGE = """Usage: python app.py [--voice [--hands-free]]
+  --voice        talk to Seal with the microphone: press Enter and speak (typing still works)
+  --hands-free   with --voice: wait for a wake phrase such as "hey seal" instead of Enter"""
+
+
+def main(argv: list[str] | tuple[str, ...] = (), *, brain_factory: Callable[[], Brain] = terminal_brain,
          health_check: Callable[[Settings], HealthReport] = check_health) -> int:
+    options = set(argv)
+    if options - {"--voice", "--hands-free"} or ("--hands-free" in options and "--voice" not in options):
+        print(USAGE)
+        return 2
     # Replies can be in any language; if the output can't show a character (e.g. redirected to a file with a
     # legacy Windows code page), print a replacement instead of crashing.
     if hasattr(sys.stdout, "reconfigure"):
@@ -105,6 +114,9 @@ def main(*, brain_factory: Callable[[], Brain] = terminal_brain,
     print("=" * 40)
     if note := getattr(brain, "pending_note", lambda: None)():
         print(f"\nSeal: {note}")
+    if "--voice" in options:
+        from voice.session import run_voice
+        return run_voice(brain, settings, hands_free="--hands-free" in options)
     try:
         while True:
             try:
@@ -125,4 +137,4 @@ def main(*, brain_factory: Callable[[], Brain] = terminal_brain,
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))

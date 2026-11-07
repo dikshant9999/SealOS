@@ -74,3 +74,34 @@
 
 # Log timing details (model load time, tokens per second) to data/logs/sealos.log.
 # log_timings = false
+
+# --- Voice mode: python app.py --voice (install the extras first: python -m pip install -r requirements-voice.txt) ---
+
+# Which engine speaks Seal's replies. "auto" picks the most natural one installed:
+# "kokoro" (natural, needs its model files), then "piper" (fast, needs a voice file), then "windows" (built in,
+# robotic). "off" = voice mode listens but only prints replies. Download voices with: python -m voice.download
+# voice_engine = "auto"
+
+# Voice names for English and Hindi replies. Kokoro: "bm_george" (British male), "bm_fable", "am_michael",
+# Hindi "hm_omega", "hm_psi". Piper: the voice file name, e.g. "en_GB-alan-medium", "hi_IN-pratham-medium".
+# voice_english = "bm_george"
+# voice_hindi = "hm_omega"
+
+# Speaking speed, 0.5 to 2.
+# voice_speed = 1.0
+
+# Folder for voice model files. Default: data/voices. Relative paths are relative to this file.
+# voice_dir = "data/voices"
+
+# Whisper model that turns your speech into text: "tiny", "base", "small", "medium" (better Hindi, slower).
+# Downloaded automatically the first time. "cpu" keeps the graphics card free for the language models.
+# speech_model = "small"
+# speech_device = "cpu"
+
+# Language you speak in: "auto" detects it, "en" or "hi" fixes it (more accurate if you always use one).
+# speech_language = "auto"
+
+# Phrases that wake Seal in hands-free mode (python app.py --voice --hands-free), and the tiny Whisper
+# model that listens for them. Nothing is recorded or sent anywhere.
+# wake_phrases = ["hey seal", "wake up seal", "seal wake up", "i'm home seal", "daddy's home seal"]
+# wake_model = "tiny"

@@ -25,6 +25,7 @@ SealOS is a local-first, privacy-first personal AI assistant. The long-term goal
   - A damaged file is moved to a `recovery` folder instead of being overwritten.
   - Older file formats are backed up before being upgraded.
 - **Clear failures:** if Ollama is off, slow, or missing the model, SealOS says exactly what's wrong. The built-in tools keep working.
+- **Voice on the laptop (new, being tested):** `python app.py --voice` lets you talk to Seal with the laptop microphone and hear it answer, sentence by sentence while it thinks. `--voice --hands-free` waits for a wake phrase ("hey seal", "wake up seal", "I'm home, Seal"...). Speech is recognised by Whisper on your own computer; nothing is sent anywhere.
 - **Logs** go to a file (`data/logs/sealos.log`), not the chat screen.
 
 ## Requirements
@@ -57,6 +58,21 @@ At startup SealOS checks that Ollama is reachable and the model is installed. Ty
 | `no, it was Lord's` (after a wrong answer) | Seal asks to keep the lesson for next time |
 | `search for qwen3 benchmarks` | Web search for just "qwen3 benchmarks" |
 | `explain how rainbows form` | Answered by the local model |
+
+### Talking to Seal
+
+Voice needs a few extra packages and a voice model (about 340 MB for Kokoro), downloaded once:
+
+```
+python -m pip install -r requirements-voice.txt
+python -m voice.download kokoro
+python app.py --voice
+```
+
+- **Push to talk** (`--voice`): press Enter, speak, and Seal stops listening when you pause. You can still type a message instead.
+- **Hands-free** (`--voice --hands-free`): say a wake phrase, then your request, or both in one breath ("hey Seal, what's the time?"). "I'm home, Seal" and "Daddy's home, Seal" get a welcome home. Say "goodbye" after a wake phrase, or press Ctrl+C, to stop.
+- **Voices:** Kokoro sounds the most human (British voice `bm_george`, Hindi `hm_omega`). Piper (`python -m voice.download piper`) is lighter. If neither is installed, Seal uses the voices built into Windows. `voice_engine = "off"` gives text-only replies to spoken questions.
+- The first run downloads the Whisper speech model (`small`, about 480 MB). The wake phrases use the `tiny` model so listening stays light.
 
 ## Settings
 
@@ -164,11 +180,12 @@ In PowerShell, use `$env:SEALOS_LIVE_OLLAMA="1"` and `Remove-Item Env:SEALOS_LIV
 | `core/memory_commands.py`, `core/lessons.py`, `core/chat_search.py` | Listing, explaining and forgetting memories; lessons from corrections; searching old chats |
 | `core/phrases.py` | Seal's fixed replies in English, Hinglish and Hindi |
 | `llm/ollama_client.py` | Ollama connection, timeouts, error types, startup health check |
+| `voice/` | Microphone and listening (`listen.py`), Whisper speech recognition (`transcribe.py`), Seal's voice (`speak.py`), wake phrases (`wake.py`) and the spoken conversation (`session.py`) |
 | `memory/manager.py` | Versioned, crash-safe storage for history and memory |
 | `commands/` | Calculator, time tools, web search |
 | `tests/` | Automated tests |
 
-Folders such as `voice/`, `vision/`, `speaker/`, `automation/`, `api/`, `desktop/` and `android/` are reserved for future phases and contain no code yet.
+Folders such as `vision/`, `speaker/`, `automation/`, `api/`, `desktop/` and `android/` are reserved for future phases and contain no code yet.
 
 ## Roadmap
 
@@ -176,7 +193,7 @@ Folders such as `voice/`, `vision/`, `speaker/`, `automation/`, `api/`, `desktop
 2. **Brain / reasoning** ✓ complete
 3. **Tool system** ✓ complete
 4. **Memory 2.0** ✓ complete (inspect, explain, correct and forget memories; noticing; lessons; chat search)
-5. Voice on the laptop (laptop microphone and speakers: wake word, speech in and out, Hindi and Hinglish)
+5. **Voice on the laptop** (in progress: laptop microphone and speakers: wake word, speech in and out, Hindi and Hinglish)
 6. Vision on the laptop (laptop camera: who is there, what is in front of it, reading a handwritten note; easy to switch off)
 7. Situational context (the clock, the laptop's state, and what Seal hears and sees)
 8. Proactive assistance (Seal speaks first: reminders such as "remind me on 12 October", warnings, check-ins)
@@ -189,7 +206,7 @@ Folders such as `voice/`, `vision/`, `speaker/`, `automation/`, `api/`, `desktop
 
 ## Current limitations
 
-- Terminal only, with no voice or graphical interface yet.
+- No graphical interface yet. Voice is new and is still being tested on real microphones.
 - Answers come from a small local model and can be wrong or outdated. Ask it to "look up" current information.
 - Messages saved before 5 October 2026 have no time, so a search with "last week" can't tell when they were said.
 - Chat search matches words, not meanings: "what did I say about food" won't find a message that only says "pizza".
