@@ -71,7 +71,7 @@ python app.py --voice
 
 - **Push to talk** (`--voice`): press Enter, speak, and Seal stops listening when you pause. You can still type a message instead.
 - **Hands-free** (`--voice --hands-free`): say a wake phrase, then your request, or both in one breath ("hey Seal, what's the time?"). "I'm home, Seal" and "Daddy's home, Seal" get a welcome home. Say "goodbye" after a wake phrase, or press Ctrl+C, to stop.
-- **Voices:** Kokoro sounds the most human (British voice `bm_george`, Hindi `hm_omega`). Piper (`python -m voice.download piper`) is lighter. If neither is installed, Seal uses the voices built into Windows. `voice_engine = "off"` gives text-only replies to spoken questions.
+- **Voices:** Kokoro sounds the most human (male: `bm_george` and Hindi `hm_omega`; female, with `seal_gender = "female"`: `bf_isabella` and `hf_beta`). `voice_english` and `voice_hindi` still win when set. Piper (`python -m voice.download piper`) is lighter. If neither is installed, Seal uses the voices built into Windows. `voice_engine = "off"` gives text-only replies to spoken questions.
 - The first run downloads the Whisper speech model (`small`, about 480 MB). The wake phrases use the `tiny` model so listening stays light.
 
 ## Settings
@@ -96,6 +96,7 @@ timezone = "Asia/Kolkata"
 | `SEALOS_TOOLS` | `tools` | `auto` | Let the model call the local tools itself: `auto` only when a message looks like it needs one, or `on` / `off` |
 | `SEALOS_PLANNING` | `planning` | `auto` | Plan, answer and self-check hard questions before replying: `auto` only for multi-step questions, or `on` / `off`. Several times slower |
 | `SEALOS_LANGUAGE` | `language` | `auto` | Reply language: `auto` follows the language you write in, or a name such as `Hindi` |
+| `SEALOS_SEAL_GENDER` | `seal_gender` | `male` | `male` or `female`: Seal's default voices and how it speaks of itself in Hindi and Hinglish (karta / karti hoon) |
 | `SEALOS_LANGUAGE_MODEL` | `language_model` | empty | Optional second Ollama model for Hindi and Hinglish messages, e.g. `llama3.1:8b`; the main model still reasons through hard ones |
 | `SEALOS_TEMPERATURE` | `temperature` | `0.2` | Model creativity (0–2) for exact work: tool calls, picking out facts to remember, planning |
 | `SEALOS_CHAT_TEMPERATURE` | `chat_temperature` | `0.7` | Model creativity (0–2) for chat replies; higher gives more varied wording |

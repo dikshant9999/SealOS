@@ -42,6 +42,7 @@ CONFIG_FILE_KEYS = {
     "tool_permissions": "SEALOS_TOOL_PERMISSIONS",
     "workspace_dir": "SEALOS_WORKSPACE_DIR",
     "notice": "SEALOS_NOTICE",
+    "seal_gender": "SEALOS_SEAL_GENDER",
     "voice_engine": "SEALOS_VOICE_ENGINE",
     "voice_english": "SEALOS_VOICE_ENGLISH",
     "voice_hindi": "SEALOS_VOICE_HINDI",
@@ -55,6 +56,7 @@ CONFIG_FILE_KEYS = {
 }
 DEFAULT_WAKE_PHRASES = ("hey seal", "wake up seal", "seal wake up", "i'm home seal", "daddy's home seal")
 VOICE_ENGINES = ("auto", "kokoro", "piper", "windows", "off")
+SEAL_GENDERS = ("male", "female")
 
 
 class ConfigurationError(ValueError):
@@ -85,6 +87,7 @@ class Settings:
     tool_permissions: dict[str, str] = field(default_factory=dict)  # per-tool "allow" / "ask" / "block" overrides
     workspace_dir: Path | None = None  # the only folder the file tools can see; None turns them off
     notice_enabled: bool = True  # notice facts worth remembering and ask about them later
+    seal_gender: str = "male"  # how Seal speaks of itself in Hindi and Hinglish, and which default voices it uses
     # Voice mode (python app.py --voice). See voice/ and sealos.example.toml.
     voice_engine: str = "auto"  # which text-to-speech engine speaks the replies
     voice_english: str | None = None  # voice name for English replies; None: the engine's default
@@ -356,6 +359,7 @@ def load_settings(*, base_dir: Path | None = None, environ: Mapping[str, str] | 
         else (users_dir / user_id / "workspace").resolve(),
         # Notice facts worth remembering in ordinary messages; they wait for the user's yes before being saved.
         notice_enabled=_switch(environment, "SEALOS_NOTICE", True),
+        seal_gender=_choice(environment, "SEALOS_SEAL_GENDER", SEAL_GENDERS, "male"),
         voice_engine=_choice(environment, "SEALOS_VOICE_ENGINE", VOICE_ENGINES, "auto"),
         voice_english=_name(environment, "SEALOS_VOICE_ENGLISH"),
         voice_hindi=_name(environment, "SEALOS_VOICE_HINDI"),

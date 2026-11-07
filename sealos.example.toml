@@ -75,6 +75,10 @@
 # Log timing details (model load time, tokens per second) to data/logs/sealos.log.
 # log_timings = false
 
+# Whether Seal is male or female: "male" or "female". It sets the default voices (below) and how Seal speaks of
+# itself in Hindi and Hinglish (karta hoon / karti hoon). Voices set explicitly below still win.
+# seal_gender = "male"
+
 # --- Voice mode: python app.py --voice (install the extras first: python -m pip install -r requirements-voice.txt) ---
 
 # Which engine speaks Seal's replies. "auto" picks the most natural one installed:
@@ -82,8 +86,10 @@
 # robotic). "off" = voice mode listens but only prints replies. Download voices with: python -m voice.download
 # voice_engine = "auto"
 
-# Voice names for English and Hindi replies. Kokoro: "bm_george" (British male), "bm_fable", "am_michael",
-# Hindi "hm_omega", "hm_psi". Piper: the voice file name, e.g. "en_GB-alan-medium", "hi_IN-pratham-medium".
+# Voice names for English and Hindi replies. Unset, they follow seal_gender: male = "bm_george" / "hm_omega",
+# female = "bf_isabella" / "hf_beta" (Piper: "en_GB-alan-medium" / "hi_IN-pratham-medium" for male,
+# "en_GB-jenny_dioco-medium" / "hi_IN-priyamvada-medium" for female). Other Kokoro voices: "bm_fable", "am_michael",
+# Hindi "hm_psi". Piper: the voice file name.
 # voice_english = "bm_george"
 # voice_hindi = "hm_omega"
 

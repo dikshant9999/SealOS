@@ -42,7 +42,7 @@ def main(argv: list[str]) -> int:
             _fetch(KOKORO_URL + name, folder / name)
     else:
         from piper.download_voices import download_voice
-        for voice in argv[1:] or PIPER_DEFAULTS.values():
+        for voice in argv[1:] or PIPER_DEFAULTS[load_settings().seal_gender].values():
             print(f"Downloading Piper voice {voice} ...")
             download_voice(voice, folder)
     print(f"Voices are in {folder}. Start voice mode with: python app.py --voice")

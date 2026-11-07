@@ -4,11 +4,13 @@ These replies are written by Seal itself, not the model, so they are translated 
 the user's message (core.prompt_builder.detect_reply_style): None for English, "hinglish" or "devanagari".
 """
 
+import re
+
 PHRASES = {
     # Saving and correcting memories
     "got_it": ("Got it. I'll remember {facts}.",
-               "Theek hai, yaad rakhunga: {facts}.",
-               "ठीक है, याद रखूँगा: {facts}।"),
+               "Theek hai, yaad rakhung{a|i}: {facts}.",
+               "ठीक है, याद रखूँग{ा|ी}: {facts}।"),
     "already_knew": ("I already knew your {name} is {value}.",
                      "Mujhe pehle se pata hai ki aapka {name} {value} hai.",
                      "मुझे पहले से पता है कि आपका {name} {value} है।"),
@@ -19,14 +21,14 @@ PHRASES = {
              "Theek hai, aapka {name} {old} hi rakha hai.",
              "ठीक है, आपका {name} {old} ही रखा है।"),
     "clash_queued": ("You told me before that your {name} is {old}. I'll ask you later whether {value} should replace it.",
-                     "Aapne pehle bataya tha ki aapka {name} {old} hai. Baad mein poochunga ki kya {value} uski jagah le.",
-                     "आपने पहले बताया था कि आपका {name} {old} है। बाद में पूछूँगा कि क्या {value} उसकी जगह ले।"),
+                     "Aapne pehle bataya tha ki aapka {name} {old} hai. Baad mein poochung{a|i} ki kya {value} uski jagah le.",
+                     "आपने पहले बताया था कि आपका {name} {old} है। बाद में पूछूँग{ा|ी} कि क्या {value} उसकी जगह ले।"),
     "nothing_to_remember": ("I couldn't find a clear fact to remember in that. Try something like: remember that my favourite game is chess.",
                             "Isme yaad rakhne layak koi saaf baat nahi mili. Aise boliye: yaad rakhna ki mera favourite game chess hai.",
                             "इसमें याद रखने लायक कोई साफ़ बात नहीं मिली। ऐसे बोलिए: याद रखना कि मेरा पसंदीदा खेल शतरंज है।"),
     "save_failed": ("I couldn't save that to memory right now, so I won't remember it.",
-                    "Abhi ise memory mein save nahi kar paaya, isliye ye yaad nahi rahega.",
-                    "अभी इसे मेमोरी में सेव नहीं कर पाया, इसलिए यह याद नहीं रहेगा।"),
+                    "Abhi ise memory mein save nahi kar paa{ya|yi}, isliye ye yaad nahi rahega.",
+                    "अभी इसे मेमोरी में सेव नहीं कर पा{या|ई}, इसलिए यह याद नहीं रहेगा।"),
     "memory_error": ("I couldn't open my memory right now, so nothing was changed.",
                      "Abhi memory khul nahi paayi, isliye kuch nahi badla.",
                      "अभी मेमोरी खुल नहीं पाई, इसलिए कुछ नहीं बदला।"),
@@ -47,10 +49,10 @@ PHRASES = {
                           "यह मेरी मेमोरी में सेव नहीं है। अगर मैंने कहा था, तो वह हमारी बातचीत से या मॉडल की ट्रेनिंग से आया, "
                           "और गलत भी हो सकता है।"),
     "explain_unknown": ("I saved your {name} ({value}) before I started recording where memories come from, so I can't tell you when.",
-                        "Aapka {name} ({value}) maine tab save kiya tha jab main ye record nahi karta tha ki baat kahan se aayi, "
-                        "isliye kab ka hai ye nahi bata sakta.",
-                        "आपका {name} ({value}) मैंने तब सेव किया था जब मैं यह रिकॉर्ड नहीं करता था कि बात कहाँ से आई, "
-                        "इसलिए कब का है यह नहीं बता सकता।"),
+                        "Aapka {name} ({value}) maine tab save kiya tha jab main ye record nahi kart{a|i} t{ha|hi} ki baat kahan se aayi, "
+                        "isliye kab ka hai ye nahi bata sakt{a|i}.",
+                        "आपका {name} ({value}) मैंने तब सेव किया था जब मैं यह रिकॉर्ड नहीं कर{ता|ती} {था|थी} कि बात कहाँ से आई, "
+                        "इसलिए कब का है यह नहीं बता सक{ता|ती}।"),
     "explain_said": ("I saved your {name} ({value}){when} because you said: \"{message}\".",
                      "Aapka {name} ({value}) maine{when} save kiya kyunki aapne kaha tha: \"{message}\".",
                      "आपका {name} ({value}) मैंने{when} सेव किया क्योंकि आपने कहा था: \"{message}\"।"),
@@ -65,7 +67,7 @@ PHRASES = {
     "forget_too_many": ("That matches a lot of my memories. Tell me which one, like: forget my favourite game.",
                         "Ye bahut saari yaadon se milta hai. Bataiye kaunsi, jaise: mera favourite game bhool jao.",
                         "यह बहुत सारी यादों से मिलता है। बताइए कौन सी, जैसे: मेरा पसंदीदा खेल भूल जाओ।"),
-    "forget_kept": ("Okay, I'll keep it.", "Theek hai, rehne deta hoon.", "ठीक है, रहने देता हूँ।"),
+    "forget_kept": ("Okay, I'll keep it.", "Theek hai, rehne det{a|i} hoon.", "ठीक है, रहने दे{ता|ती} हूँ।"),
     "need_to_ask": ("I need to ask you before forgetting anything, so I kept it.",
                     "Kuch bhoolne se pehle mujhe aapse poochna padta hai, isliye rehne diya.",
                     "कुछ भूलने से पहले मुझे आपसे पूछना पड़ता है, इसलिए रहने दिया।"),
@@ -75,7 +77,7 @@ PHRASES = {
     "forget_all_empty": ("I don't have anything saved about you, so there's nothing to forget.",
                          "Aapke baare mein kuch save hi nahi hai, toh bhoolne ko kuch nahi.",
                          "आपके बारे में कुछ सेव ही नहीं है, तो भूलने को कुछ नहीं।"),
-    "forget_all_kept": ("Okay, I'll keep everything.", "Theek hai, sab kuch rehne deta hoon.", "ठीक है, सब कुछ रहने देता हूँ।"),
+    "forget_all_kept": ("Okay, I'll keep everything.", "Theek hai, sab kuch rehne det{a|i} hoon.", "ठीक है, सब कुछ रहने दे{ता|ती} हूँ।"),
     "forget_all_done": ("Done. I've forgotten all {count} {things} I remembered about you.",
                         "Ho gaya. Aapke baare mein yaad saari {count} cheezein bhula di.",
                         "हो गया। आपके बारे में याद सारी {count} चीज़ें भुला दीं।"),
@@ -84,8 +86,8 @@ PHRASES = {
                      "Poochne layak kuch naya notice nahi kiya.",
                      "पूछने लायक कुछ नया नोटिस नहीं किया।"),
     "review_need_ask": ("I noticed {count} {things}, but I can only save them after asking you.",
-                        "Maine {count} cheezein notice ki hain, par aapse pooche bina save nahi kar sakta.",
-                        "मैंने {count} चीज़ें नोटिस की हैं, पर आपसे पूछे बिना सेव नहीं कर सकता।"),
+                        "Maine {count} cheezein notice ki hain, par aapse pooche bina save nahi kar sakt{a|i}.",
+                        "मैंने {count} चीज़ें नोटिस की हैं, पर आपसे पूछे बिना सेव नहीं कर सक{ता|ती}।"),
     "review_saved": ("Saved {items}.", "Save kar liya: {items}.", "सेव कर लिया: {items}।"),
     "review_nothing_saved": ("I didn't save anything.", "Kuch save nahi kiya.", "कुछ सेव नहीं किया।"),
     "review_deleted": ("I deleted the {count} you said no to.",
@@ -96,34 +98,34 @@ PHRASES = {
                      "मैंने {count} चीज़ें नोटिस की हैं जो शायद आप याद रखवाना चाहें। देखने के लिए बोलिए \"क्या नोटिस किया\"।"),
     # "Did you save it?"
     "check_first": ("I only save things when you ask, like: remember that my favourite game is chess.",
-                    "Main tabhi save karta hoon jab aap kahein, jaise: yaad rakhna ki mera favourite game chess hai.",
-                    "मैं तभी सेव करता हूँ जब आप कहें, जैसे: याद रखना कि मेरा पसंदीदा खेल शतरंज है।"),
+                    "Main tabhi save kart{a|i} hoon jab aap kahein, jaise: yaad rakhna ki mera favourite game chess hai.",
+                    "मैं तभी सेव कर{ता|ती} हूँ जब आप कहें, जैसे: याद रखना कि मेरा पसंदीदा खेल शतरंज है।"),
     "check_saved": ("Yes, I saved {items}.", "Haan, save kar liya: {items}.", "हाँ, सेव कर लिया: {items}।"),
     "check_noted": ("Not yet. I noted {items} to ask you about. Say \"what did you notice\" and I'll save it if you say yes.",
-                    "Abhi nahi. Maine {items} note kiya hai, poochne ke liye. \"kya notice kiya\" boliye, haan kahenge toh save kar dunga.",
-                    "अभी नहीं। मैंने {items} नोट किया है, पूछने के लिए। \"क्या नोटिस किया\" बोलिए, हाँ कहेंगे तो सेव कर दूँगा।"),
+                    "Abhi nahi. Maine {items} note kiya hai, poochne ke liye. \"kya notice kiya\" boliye, haan kahenge toh save kar dung{a|i}.",
+                    "अभी नहीं। मैंने {items} नोट किया है, पूछने के लिए। \"क्या नोटिस किया\" बोलिए, हाँ कहेंगे तो सेव कर दूँग{ा|ी}।"),
     "check_waiting": ("Nothing from your last message. I have noted {items}, but that's not saved yet. "
                       "Say \"what did you notice\" and I'll save it if you say yes.",
                       "Pichle message se kuch nahi. Maine {items} note kiya hai, par wo abhi save nahi hai. "
-                      "\"kya notice kiya\" boliye, haan kahenge toh save kar dunga.",
+                      "\"kya notice kiya\" boliye, haan kahenge toh save kar dung{a|i}.",
                       "पिछले मैसेज से कुछ नहीं। मैंने {items} नोट किया है, पर वह अभी सेव नहीं है। "
-                      "\"क्या नोटिस किया\" बोलिए, हाँ कहेंगे तो सेव कर दूँगा।"),
+                      "\"क्या नोटिस किया\" बोलिए, हाँ कहेंगे तो सेव कर दूँग{ा|ी}।"),
     "check_nothing": ("No, I didn't save anything from that. Say \"remember that ...\" and I will.",
-                      "Nahi, usme se kuch save nahi kiya. \"yaad rakhna ki ...\" boliye, toh kar dunga.",
-                      "नहीं, उसमें से कुछ सेव नहीं किया। \"याद रखना कि ...\" बोलिए, तो कर दूँगा।"),
+                      "Nahi, usme se kuch save nahi kiya. \"yaad rakhna ki ...\" boliye, toh kar dung{a|i}.",
+                      "नहीं, उसमें से कुछ सेव नहीं किया। \"याद रखना कि ...\" बोलिए, तो कर दूँग{ा|ी}।"),
     # Lessons from corrections
     "lesson_kept": ("Thanks for correcting me. I'll remember that next time.",
-                    "Sudhaarne ke liye shukriya. Agli baar yaad rakhunga.",
-                    "सुधारने के लिए शुक्रिया। अगली बार याद रखूँगा।"),
+                    "Sudhaarne ke liye shukriya. Agli baar yaad rakhung{a|i}.",
+                    "सुधारने के लिए शुक्रिया। अगली बार याद रखूँग{ा|ी}।"),
     "lesson_declined": ("Okay, I won't keep that as a lesson.",
-                        "Theek hai, ise sabak ki tarah nahi rakhunga.",
-                        "ठीक है, इसे सबक की तरह नहीं रखूँगा।"),
+                        "Theek hai, ise sabak ki tarah nahi rakhung{a|i}.",
+                        "ठीक है, इसे सबक की तरह नहीं रखूँग{ा|ी}।"),
     "lesson_queued": ("I'll ask you later whether to keep that as a lesson.",
-                      "Baad mein poochunga ki ise sabak ki tarah rakhun ya nahi.",
-                      "बाद में पूछूँगा कि इसे सबक की तरह रखूँ या नहीं।"),
+                      "Baad mein poochung{a|i} ki ise sabak ki tarah rakhun ya nahi.",
+                      "बाद में पूछूँग{ा|ी} कि इसे सबक की तरह रखूँ या नहीं।"),
     "lessons_empty": ("I haven't learned any lessons yet. When I get something wrong, correct me and I'll ask to keep the lesson.",
-                      "Abhi tak koi sabak nahi seekha. Jab main galti karun, mujhe sudhaar dijiye, main sabak rakhne ka poochunga.",
-                      "अभी तक कोई सबक नहीं सीखा। जब मैं गलती करूँ, मुझे सुधार दीजिए, मैं सबक रखने का पूछूँगा।"),
+                      "Abhi tak koi sabak nahi seekha. Jab main galti karun, mujhe sudhaar dijiye, main sabak rakhne ka poochung{a|i}.",
+                      "अभी तक कोई सबक नहीं सीखा। जब मैं गलती करूँ, मुझे सुधार दीजिए, मैं सबक रखने का पूछूँग{ा|ी}।"),
     "lessons_header": ("Here's what I've learned from your corrections:",
                        "Aapke sudhaar se maine ye seekha hai:",
                        "आपके सुधार से मैंने यह सीखा है:"),
@@ -150,8 +152,8 @@ PHRASES = {
                       "अभी पुरानी बातें खुल नहीं पाईं।"),
     # Yes/no questions ("Seal wants to ... Allow? y/n" in English)
     "ask_replace": (None, "Aapka {name} ({old}) badal kar {value} kar doon?", "आपका {name} ({old}) बदलकर {value} कर दूँ?"),
-    "ask_replace_both": (None, "Aapka {name} ({old}) hata kar sirf {value} rakhun? (nahi = dono rakhunga)",
-                         "आपका {name} ({old}) हटाकर सिर्फ़ {value} रखूँ? (नहीं = दोनों रखूँगा)"),
+    "ask_replace_both": (None, "Aapka {name} ({old}) hata kar sirf {value} rakhun? (nahi = dono rakhung{a|i})",
+                         "आपका {name} ({old}) हटाकर सिर्फ़ {value} रखूँ? (नहीं = दोनों रखूँग{ा|ी})"),
     "ask_remember": (None, "Yaad rakhun ki aapka {name} {value} hai?{noticed}", "याद रखूँ कि आपका {name} {value} है?{noticed}"),
     "ask_noticed_from": (None, " (aapne kaha tha: \"{message}\")", " (आपने कहा था: \"{message}\")"),
     "ask_forget": (None, "{items} bhool jaun?", "{items} भूल जाऊँ?"),
@@ -162,13 +164,28 @@ PHRASES = {
 }
 
 _STYLE_INDEX = {None: 0, "hinglish": 1, "devanagari": 2}
+_GENDER_MARKUP = re.compile(r"\{([^{}|]*)\|([^{}|]*)\}")  # {masculine|feminine}; a {placeholder} has no "|"
+_gender = "male"
 
 
-def say(key: str, style: str | None = None, **values) -> str | None:
-    """The phrase in the given reply style, filled in. Falls back to English; None if there is no such phrase."""
+def set_gender(gender: str) -> None:
+    """Which self-forms say() uses in Hindi and Hinglish ("male" or "female"). The brain sets it once from the settings."""
+    global _gender
+    _gender = gender
+
+
+def say(key: str, style: str | None = None, gender: str | None = None, **values) -> str | None:
+    """The phrase in the given reply style, filled in. Falls back to English; None if there is no such phrase.
+
+    Seal's own gendered forms are written {masculine|feminine} (rakh{unga|ungi}) and resolved for ``gender``
+    (default: the one set with set_gender).
+    """
     options = PHRASES[key]
     text = options[_STYLE_INDEX.get(style, 0)] or options[0]
-    return None if text is None else text.format(**values)
+    if text is None:
+        return None
+    side = 2 if (gender or _gender) == "female" else 1
+    return _GENDER_MARKUP.sub(lambda match: match.group(side), text).format(**values)
 
 
 def things(count: int, style: str | None = None) -> str:

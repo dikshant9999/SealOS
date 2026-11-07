@@ -19,7 +19,7 @@ from core.memory_extractor import extract_memory, suggest_memories
 from core.memory_selector import select_memory
 from core import planner
 from core.model_tools import MAX_CALLS_PER_ROUND, MAX_TOOL_ROUNDS, ToolBox, might_need_tools
-from core.phrases import lessons_word, say, things
+from core.phrases import lessons_word, say, set_gender, things
 from core.prompt_builder import build_prompt, detect_reply_style
 from core.reply_cleanup import ReplyCleaner, clean_reply
 from core.router import detect_intent, extract_search_query, math_expression, may_need_current_information, needs_deep_thinking
@@ -235,6 +235,8 @@ class Brain:
         self.tools_mode = settings.tools_mode
         self.planning_mode = settings.planning_mode
         self.reply_language = settings.reply_language
+        self.seal_gender = settings.seal_gender
+        set_gender(self.seal_gender)  # Seal's fixed Hindi and Hinglish replies use the matching self-forms
         self.language_model = settings.language_model
         self._model = None  # model for the current message; None means the main model
         self.log_timings = settings.log_timings
@@ -825,7 +827,8 @@ class Brain:
         except Exception:  # an unusable time zone must not stop the answer
             now = None
         prompt = self._timed("prompt_build", lambda: build_prompt(relevant_memory, context, message, web_context,
-                                                                     self.reply_language, noted, lessons, past_chats, now))
+                                                                     self.reply_language, noted, lessons, past_chats, now,
+                                                                     self.seal_gender))
         if asked_before:
             # A small model copies its earlier answer word for word when it can see it; this keeps replies fresh.
             prompt[0] = {**prompt[0], "content": prompt[0]["content"] + REPEATED_QUESTION_NOTE.format(times=asked_before + 1)}

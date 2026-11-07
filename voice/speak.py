@@ -1,7 +1,7 @@
 """Speaking: text-to-speech engines and a queue that speaks sentence by sentence while Seal is still thinking.
 
 Engines, most natural first:
-- kokoro: natural voices (British male "bm_george", Hindi "hm_omega"), needs kokoro-onnx and its two model files.
+- kokoro: natural voices (male: "bm_george", Hindi "hm_omega"; female: "bf_isabella", "hf_beta"), needs kokoro-onnx and its two model files.
 - piper: fast and light, needs piper-tts and one voice file per language.
 - windows: the voices built into Windows. Robotic, but nothing to install.
 """
@@ -20,9 +20,15 @@ logger = logging.getLogger(__name__)
 
 KOKORO_MODEL = "kokoro-v1.0.onnx"
 KOKORO_VOICES = "voices-v1.0.bin"
-KOKORO_DEFAULTS = {"en": "bm_george", "hi": "hm_omega"}
+KOKORO_DEFAULTS = {
+    "male": {"en": "bm_george", "hi": "hm_omega"},
+    "female": {"en": "bf_isabella", "hi": "hf_beta"},
+}
 KOKORO_LANGS = {"en": "en-gb", "hi": "hi"}
-PIPER_DEFAULTS = {"en": "en_GB-alan-medium", "hi": "hi_IN-pratham-medium"}
+PIPER_DEFAULTS = {
+    "male": {"en": "en_GB-alan-medium", "hi": "hi_IN-pratham-medium"},
+    "female": {"en": "en_GB-jenny_dioco-medium", "hi": "hi_IN-priyamvada-medium"},
+}
 
 
 class VoiceUnavailable(RuntimeError):
@@ -38,7 +44,7 @@ def _play(samples, sample_rate: int) -> None:
 class KokoroSpeaker:
     name = "kokoro"
 
-    def __init__(self, voice_dir: Path, voices: dict[str, str], speed: float = 1.0, player=_play):
+    def __init__(self, voice_dir: Path, voices: dict[str, str], speed: float = 1.0, player=_play, gender: str = "male"):
         model, voice_file = voice_dir / KOKORO_MODEL, voice_dir / KOKORO_VOICES
         if not (model.is_file() and voice_file.is_file()):
             raise VoiceUnavailable(f"Kokoro needs {KOKORO_MODEL} and {KOKORO_VOICES} in {voice_dir}. "
@@ -48,7 +54,7 @@ class KokoroSpeaker:
         except ImportError as error:
             raise VoiceUnavailable("Kokoro is not installed. Run: python -m pip install kokoro-onnx") from error
         self._kokoro = Kokoro(str(model), str(voice_file))
-        self.voices = {**KOKORO_DEFAULTS, **{lang: name for lang, name in voices.items() if name}}
+        self.voices = {**KOKORO_DEFAULTS[gender], **{lang: name for lang, name in voices.items() if name}}
         self.speed, self._play = speed, player
 
     def say(self, text: str) -> None:
@@ -60,12 +66,12 @@ class KokoroSpeaker:
 class PiperSpeaker:
     name = "piper"
 
-    def __init__(self, voice_dir: Path, voices: dict[str, str], speed: float = 1.0, player=_play):
+    def __init__(self, voice_dir: Path, voices: dict[str, str], speed: float = 1.0, player=_play, gender: str = "male"):
         try:
             from piper import PiperVoice
         except ImportError as error:
             raise VoiceUnavailable("Piper is not installed. Run: python -m pip install piper-tts") from error
-        names = {**PIPER_DEFAULTS, **{lang: name for lang, name in voices.items() if name}}
+        names = {**PIPER_DEFAULTS[gender], **{lang: name for lang, name in voices.items() if name}}
         self._voices = {}
         for lang, name in names.items():
             path = voice_dir / f"{name}.onnx"
@@ -130,8 +136,8 @@ def make_speaker(settings):
     voice_dir = settings.voice_dir or settings.data_dir / "voices"
     voices = {"en": settings.voice_english, "hi": settings.voice_hindi}
     builders = {
-        "kokoro": lambda: KokoroSpeaker(voice_dir, voices, settings.voice_speed),
-        "piper": lambda: PiperSpeaker(voice_dir, voices, settings.voice_speed),
+        "kokoro": lambda: KokoroSpeaker(voice_dir, voices, settings.voice_speed, gender=settings.seal_gender),
+        "piper": lambda: PiperSpeaker(voice_dir, voices, settings.voice_speed, gender=settings.seal_gender),
         "windows": lambda: WindowsSpeaker(settings.voice_speed),
     }
     if settings.voice_engine == "off":
