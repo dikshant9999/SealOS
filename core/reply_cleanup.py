@@ -15,6 +15,11 @@ _SIGN_OFFS = (
     "let me know", "feel free to", "hope this helps", "i hope this helps", "hope that helps", "i hope that helps",
     "if you have any", "if you need any", "if you need anything", "if you'd like", "if you would like",
     "is there anything else", "anything else i can", "happy to help",
+    # Service-desk lines and offers to do physical things: Seal talks like a friend and has no body.
+    "how can i assist", "how may i assist", "how can i help you", "how may i help you", "what can i do for you",
+    "would you like me to fetch", "would you like me to bring", "would you like me to get you", "would you like me to grab",
+    "would you like me to pass", "would you like me to hand", "do you want me to fetch", "do you want me to bring",
+    "do you want me to grab", "shall i fetch", "shall i bring", "shall i get you", "shall i grab", "i can fetch", "i can bring",
 )
 _SENTENCE_END = re.compile(r"(?<=[.!?])[\"')\]]*\s+|\n+")
 _CURRENCY_WORDS = re.compile(r"\$|\b(?:dollars?|usd|bucks)\b", re.IGNORECASE)
@@ -26,6 +31,34 @@ _ITALIC = re.compile(r"(?<![\s\d*])\*(?![\d*])|(?<![\d*])\*(?=[^\s\d*])")
 # Emojis cannot be spoken; feelings belong in the words.
 _EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]+")
 _HELD_TAIL = re.compile(r"(?:[.!?][\"')\]]*|\*{0,2}\$|\*{1,2})?$")
+# What the next piece may still change: a dash (and the space before it), or the opener of "I'm JARVIS" /
+# "Seal, your personal AI assistant" before the rest of the phrase has arrived.
+_PHRASE_TAIL = re.compile(r"(?:(?:\b(?:i'm|i am|im|this is|my name is|call me|i go by|seal|your)\b|\s*[—–])[^\n]{0,60})?$",
+                          re.IGNORECASE)
+
+# Seal is always Seal: a model that slips into another character's name when speaking about itself is corrected.
+_OTHER_NAMES = r"(?:j\.?a\.?r\.?v\.?i\.?s\.?|friday|edith|alexa|siri|cortana|bixby|google assistant|chatgpt|gemini|qwen)"
+_SELF_NAME = re.compile(r"\b(i'm|i am|im|this is|my name is|call me|i go by)\s+" + _OTHER_NAMES + r"(?![\w])", re.IGNORECASE)
+# "I'm Seal, your personal AI assistant": Seal is a friend, not a service.
+_SERVICE_TITLE = re.compile(
+    r"(\bseal)\s*,?\s*(?:and\s+)?(?:i'm |i am |as )?your\s+(?:(?:own|personal|trusty|loyal|virtual|digital|local|friendly|helpful)\s+)+"
+    r"(?:AI\s+|artificial intelligence\s+)?(?:assistant|helper|butler|servant)\b", re.IGNORECASE)
+# An em or en dash is not speakable and not how a friend writes: a comma, or a full stop before a new sentence.
+_DASH = re.compile(r"\s*[—–]\s*(\S?)")
+
+
+def _dash(match: re.Match) -> str:
+    following = match.group(1)
+    if not following:
+        return "."
+    new_sentence = following.isupper() and not re.match(r"I\b", match.string[match.end(1) - 1:])
+    return (". " if new_sentence else ", ") + following
+
+
+def _tidy(text: str) -> str:
+    text = _SELF_NAME.sub(lambda m: m.group(1) + " Seal", text)
+    text = _SERVICE_TITLE.sub(r"\1", text)
+    return _DASH.sub(_dash, text)
 
 # In Hindi and Hinglish Seal always says "aap" to the user; the models sometimes slip into "tum" anyway.
 _DEVANAGARI = chr(0x0900) + "-" + chr(0x097F)
@@ -73,7 +106,7 @@ class ReplyCleaner:
 
     def _out(self, text: str) -> str:
         text = _ITALIC.sub("", _BOLD.sub("", self._last + text))[1:]
-        text = _EMOJI.sub("", text)
+        text = _tidy(_EMOJI.sub("", text))
         if self.strip_dollars:
             text = _DOLLAR_BEFORE_NUMBER.sub("", text)
         if self.respectful:
@@ -99,7 +132,7 @@ class ReplyCleaner:
             self._sentence_started = False
         if self._pending and (self._sentence_started or not _starts_like_sign_off(self._pending)):
             # Keep back what the next piece may change: a "$" before a number, half of "**", or a sentence end.
-            keep = _HELD_TAIL.search(self._pending).group()
+            keep = max((found.group() for tail in (_HELD_TAIL, _PHRASE_TAIL) if (found := tail.search(self._pending))), key=len)
             if self.respectful and not keep and (word := _WORD_TAIL.search(self._pending)):
                 keep = word.group()  # a word cut in half cannot be checked for "tum" yet
             text, self._pending = self._pending[:len(self._pending) - len(keep)], keep

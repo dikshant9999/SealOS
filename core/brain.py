@@ -22,7 +22,8 @@ from core.model_tools import MAX_CALLS_PER_ROUND, MAX_TOOL_ROUNDS, ToolBox, migh
 from core.phrases import lessons_word, say, set_gender, things
 from core.prompt_builder import build_prompt, detect_reply_style
 from core.reply_cleanup import ReplyCleaner, clean_reply
-from core.router import detect_intent, extract_search_query, math_expression, may_need_current_information, needs_deep_thinking
+from core.router import (detect_intent, extract_search_query, is_search_request, math_expression, may_need_current_information,
+                         needs_deep_thinking, say_request, search_topic)
 from core.text_match import stem, keywords
 from core.tool_registry import ALLOW, Tool, ToolInputError, ToolNotAllowedError, UnknownToolError
 from core.web_context import build_web_context
@@ -64,19 +65,51 @@ REPEATED_QUESTION_NOTE = ("\n\nThe user has just sent this same message {times} 
                           "again: reply in completely new words, and you may notice lightly that they asked again.")
 
 
-def _without_repeats(context: list[dict], message: str) -> tuple[list[dict], int]:
-    """Drop earlier exchanges where the user sent this same message (or nearly), and count them."""
-    kept, repeats, skip_reply = [], 0, False
+NOT_CAUGHT_REPLY = "Sorry, I didn't catch that."
+SEARCH_TOPIC_REPLY = "What should I search for?"
+REPEAT_RETRY_NOTE = ("\n\nYour earlier answers to this question were:\n{answers}\nYour new answer must not repeat any of them: "
+                     "start differently, use other words and a different order, and add or reframe something.")
+
+
+def _without_repeats(context: list[dict], message: str) -> tuple[list[dict], int, list[str]]:
+    """Drop earlier exchanges where the user sent this same message (or nearly); count them and keep Seal's earlier answers."""
+    kept, repeats, skip_reply, earlier = [], 0, False, []
     for entry in context:
         if entry.get("role") == "user" and _same_question(entry.get("content", ""), message):
             repeats, skip_reply = repeats + 1, True
             continue
         if skip_reply and entry.get("role") == "assistant":
+            earlier.append(entry.get("content", ""))
             skip_reply = False
             continue
         skip_reply = False
         kept.append(entry)
-    return kept, repeats
+    return kept, repeats, earlier
+
+
+def _has_words(message: str) -> bool:
+    """False for input that is only punctuation, symbols or stray characters (a mis-heard click, a lone "?")."""
+    return any(char.isalnum() for char in message)
+
+
+def _repeats_answer(reply: str, earlier: list[str]) -> bool:
+    """Seal's new reply is, apart from case and punctuation, one it already gave to this question."""
+    words = _plain_words(reply)
+    return bool(words) and any(_plain_words(old) == words for old in earlier)
+
+
+def _earlier_topic(history: list[dict]) -> str:
+    """What the conversation was about, for a bare "search the web": the user's latest message that names a real topic."""
+    for entry in reversed(history):
+        if entry.get("role") != "user":
+            continue
+        content = str(entry.get("content", ""))
+        if not _has_words(content) or is_search_request(content) and not search_topic(content):
+            continue
+        topic = search_topic(content)
+        if topic and len(topic.split()) >= 1 and detect_intent(content) in {"llm", "web"}:
+            return topic
+    return ""
 
 
 def _same(a, b) -> bool:
@@ -730,6 +763,8 @@ class Brain:
         message = normalise_message(message)
         if not message:
             return ChatResult("Please type a message.")
+        if not _has_words(message):
+            return ChatResult(NOT_CAUGHT_REPLY)  # only punctuation or symbols: nothing to answer, nothing to save
         intent = detect_intent(message)
         self._style = detect_reply_style(message) if not self.reply_language else (
             "devanagari" if self.reply_language.strip().lower() in {"hindi", "हिंदी", "हिन्दी"} else None)
@@ -740,6 +775,8 @@ class Brain:
         rewrite_with = self._model
         if intent == "exit":
             return ChatResult("Goodbye.", intent)
+        if intent == "say" and (words := say_request(message)):
+            return ChatResult(words[:1].upper() + words[1:] + ("" if words[-1] in ".!?" else "."), intent)
         if intent == "timer_set" and parse_duration_seconds(message) is None and self._tools_available():
             intent = "llm"  # e.g. "a timer for a football half": the model can work out the length and set it
         try:
@@ -793,9 +830,12 @@ class Brain:
             memory = {}
         relevant_memory = self._timed("memory_select", lambda: select_memory(memory, message))
         if intent == "web":
+            # "search the web" alone means: search what we were just talking about.
+            query = extract_search_query(message) or _earlier_topic(history)
+            if not query:
+                return ChatResult(SEARCH_TOPIC_REPLY, intent)
             try:
-                results = self._timed("web_search", lambda: self.toolbox.call("web_search", {"query": extract_search_query(message)},
-                                                                                    requested_by_user=True))
+                results = self._timed("web_search", lambda: self.toolbox.call("web_search", {"query": query}, requested_by_user=True))
             except WebSearchError:
                 logger.warning("Web search failed.", exc_info=True)
                 return ChatResult(WEB_SEARCH_FAILED_REPLY, intent, error="WebSearchError")
@@ -818,7 +858,7 @@ class Brain:
         correcting_answer = intent == "llm" and is_answer_correction(message)
         previous_question = next((entry["content"] for entry in reversed(history) if entry.get("role") == "user"), "")
         previous_answer = next((entry["content"] for entry in reversed(history) if entry.get("role") == "assistant"), "")
-        context, asked_before = _without_repeats(select_context(history, message), message)
+        context, asked_before, earlier_answers = _without_repeats(select_context(history, message), message)
         if past_chats is not None:
             # Earlier answers to searches can be wrong (a made-up date); the excerpts are the truth, so hide them.
             context = _without_searches(context)
@@ -841,7 +881,10 @@ class Brain:
                 delivered.append(text)
                 on_text(text)
 
+        # A repeated question is answered first and shown after checking it is not the old answer again.
         stream_to = None if on_text is None else (lambda piece: show(cleaner.feed(piece)))
+        if asked_before and on_text is not None:
+            stream_to = lambda _piece: None
         planned = self._plan_first(intent, message)
         if planned:
             if on_status is not None:
@@ -864,6 +907,12 @@ class Brain:
             generate_reply = lambda: self._generate(prompt, think, stream_to)
         try:
             reply = self._timed("llm_generate", generate_reply)
+            if asked_before and _repeats_answer(clean_reply(reply, message), earlier_answers):
+                # Same words as before: show the model its earlier answers and make it say something else.
+                logger.info("Model repeated an earlier answer to a repeated question; asking again.")
+                shown = "\n".join(f"- {answer[:400]}" for answer in earlier_answers[-3:])
+                prompt[0] = {**prompt[0], "content": prompt[0]["content"] + REPEAT_RETRY_NOTE.format(answers=shown)}
+                reply = self._timed("llm_generate", generate_reply)
         except LLMError as error:
             # The failure reply is not a real assistant turn, so this exchange is not added to history.
             logger.warning("LLM generation failed (%s): %s; exchange not saved to history.", type(error).__name__, error)
@@ -871,6 +920,8 @@ class Brain:
                               streamed=False, used_thinking=think, tools_used=tuple(tools_used),
                               tool_labels=self._tool_labels(tools_used), used_planning=planned)
         if on_text is not None:
+            if asked_before:
+                show(cleaner.feed(reply))
             show(cleaner.finish())
         reply = clean_reply(reply, message)
         outdated = None

@@ -76,6 +76,18 @@ def test_a_click_is_not_speech():
     assert record_utterance(quiet(0.5) + loud(0.09) + quiet(2)) is None
 
 
+def noise(seconds, value=0.03):
+    return [np.full(FRAME, value, dtype=np.float32) for _ in range(int(seconds / FRAME_SECONDS))]
+
+
+def test_recording_stops_in_a_noisy_room_even_if_the_microphone_starts_silent():
+    # A fan louder than the minimum speech level, after a few silent frames from the microphone starting up.
+    frames = quiet(0.1) + noise(0.5) + loud(1.0) + noise(3.0) + loud(1.0)
+    audio = record_utterance(frames)
+    assert audio is not None
+    assert len(audio) / 16000 < 3.0  # stopped in the fan noise, not at the next speech or the 30 s limit
+
+
 def test_long_speech_is_cut_at_the_limit():
     audio = record_utterance(quiet(0.3) + loud(5), ListenSettings(max_seconds=2))
     assert len(audio) / 16000 <= 2.1

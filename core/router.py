@@ -9,12 +9,50 @@ _SEARCH_COMMAND = re.compile(
     r"^(?:(?:hey |ok |okay )?seal[, ]+)?(?:please |can you |could you |would you |will you )?"
     r"(?:search(?: the web| online| the internet)?(?: for)?|look up|google|find online|browse for)\b[\s,:]*",
 )
+# "search ..." / "look up ..." anywhere in the message ("I'm trying you to search on web about X"), but not "search engine" or "searching".
+_SEARCH_VERB = re.compile(r"(?<!\bthe )(?<!\ba )(?<!\bmy )(?<!\bour )(?<!\bthis )(?<!\bthat )(?<!\bno )"
+                          r"\b(?:search|look ?up|google|browse)\b(?!\s+(?:engine|bar|results?|history|box)\b)")
+_NOT_A_WEB_SEARCH = re.compile(r"\b(?:chats?|conversations?|history|memory|memories)\b")
+# Words after the search verb that are not the topic: "on web", "the internet", "online", "for", "about", "up".
+_CONNECTOR = (r"(?:on|in|over|through|using|with|via|at|the web|the internet|the net|web|google|internet|net|online|for|about|up|me|us|it|this|that|"
+              r"please|pls|plz|now|then|too|also|again|just|and|to|regarding|information|info|details?)")
+# Chatter that is not part of what to search for.
+_CHATTER = r"(?:buddy|dude|bro|bruh|mate|pal|yaar|bhai|seal|okay|ok|hey|kindly)"
 _EXPLICIT_WEB_REQUEST = re.compile(
     r"\b(?:search the web|search online|search the internet|on the internet|online search|look (?:it|this|that) up online)\b"
     r"|\b(?:latest|recent|today'?s|breaking) (?:news|headlines)\b|\bnews (?:about|on|for|from)\b|\bwhat'?s in the news\b"
     r"|\b(?:what'?s|what is|how'?s|how is) the weather\b|\bweather (?:in|for|at|today|tomorrow|forecast|this week)\b|\bweather forecast\b"
     r"|\b(?:current|latest|today'?s) (?:price|stock price|share price|exchange rate) of\b|\bstock price of\b"
+    # "latest updates on X", "any news about X", "what's new with X": answers that go stale, so they are searched, not guessed.
+    r"|\b(?:latest|newest|recent|breaking|any) (?:updates?|news|developments?|releases?|trailers?|announcements?)\b"
+    r"|\bupdates? (?:on|about|regarding)\b|\bwhat(?:'s| is) new (?:with|about|in|on)\b"
 )
+
+
+def is_search_request(text: str) -> bool:
+    """The message asks to search or look something up ("search on web", "look up X", "I'm trying you to search about X")."""
+    text = text.lower()
+    return bool(_SEARCH_VERB.search(text)) and not _NOT_A_WEB_SEARCH.search(text)
+
+
+def _tidy_query(text: str) -> str:
+    text = re.sub(r"\s+", " ", text).strip(" ,.:;!?-")
+    return text if re.search(r"\w", text) else ""
+
+
+def search_topic(message: str) -> str:
+    """What the user asked to search for, without the search command and chatter; "" if they named no topic.
+
+    "search on web buddy" -> "", "I'm trying you to search on web about Avengers doomsday" -> "Avengers doomsday";
+    "tell me the latest news on SpaceX" has no command, so the whole question is the query.
+    """
+    text = message.strip()
+    found = _SEARCH_VERB.search(text.lower()) if is_search_request(text) else None
+    after = text[found.end():] if found else text
+    if found:
+        after = re.sub(rf"^(?:[\s,:;.!?-]+|\b{_CONNECTOR}\b)+", "", after, flags=re.IGNORECASE)
+        after = re.sub(rf"(?:^|[\s,])\b{_CONNECTOR}\b[\s,.!?]*$", "", after, flags=re.IGNORECASE)
+    return _tidy_query(re.sub(rf"\b{_CHATTER}\b[,.!?]*", " ", after, flags=re.IGNORECASE))
 
 
 # Memories are saved only when the user explicitly asks, e.g. "remember that my favourite game is chess".
@@ -114,16 +152,33 @@ def is_remember_request(text: str) -> bool:
 
 def is_explicit_web_request(text: str) -> bool:
     text = text.lower().strip()
-    return bool(_SEARCH_COMMAND.match(text) or _EXPLICIT_WEB_REQUEST.search(text))
+    return bool(_SEARCH_COMMAND.match(text) or is_search_request(text) or _EXPLICIT_WEB_REQUEST.search(text))
 
 
 def extract_search_query(message: str) -> str:
-    """Drop the leading search command so only the actual query is sent to the search engine."""
-    query = _SEARCH_COMMAND.sub("", message.strip().lower(), count=1).strip(" ?.!")
-    if not query:
-        return message.strip()
-    start = message.lower().find(query)
-    return message[start:start + len(query)] if start >= 0 else query
+    """The words to send to the search engine: the topic without the search command or chatter ("" if there is none)."""
+    return search_topic(message)
+
+
+# "Say, bottle of water" / "say hello": the user wants those words said back, not a story about them.
+_SAY = re.compile(r"^(?:(?:hey |ok |okay )?seal[, ]+)?(?:(?:please|just|now|can you|could you|will you)[, ]+)*say[,:]?\s+(.+?)[\s.!?]*$")
+_SAY_NOT_REPEAT = re.compile(
+    r"^(?:something|anything|it|that|this|what|how|why|when|who|where|which|some|more|again|nothing|goodbye|bye|a joke|a word)\b"
+    r"|\b(?:in (?:hindi|english|french|spanish|german|hinglish|urdu)|to (?:me|him|her|them|us)|about|for me|something|that|when|if|because)\b"
+)
+
+
+def say_request(message: str) -> str | None:
+    """The words to repeat for a short, plain "say X", or None."""
+    text = message.strip()
+    match = _SAY.match(text.lower())
+    if not match:
+        return None
+    words = match.group(1).strip(" ,\"'")
+    if not words or len(words.split()) > 6 or _SAY_NOT_REPEAT.search(words):
+        return None
+    start = text.lower().find(words)
+    return (text[start:start + len(words)] if start >= 0 else words).strip()
 
 
 # ---------------------------------------------------------------- everyday maths phrasing
@@ -273,4 +328,6 @@ def detect_intent(message: str) -> str:
         return command
     if is_remember_request(text):
         return "remember"
-    return "web" if is_explicit_web_request(text) else "llm"
+    if is_explicit_web_request(text):
+        return "web"
+    return "say" if say_request(text) else "llm"
