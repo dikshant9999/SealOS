@@ -116,7 +116,8 @@ def test_the_prompt_stays_masculine_by_default():
 # Fixed replies
 
 SAMPLE_VALUES = dict(facts="x", name="n", value="v", old="o", items="i", count=2, things="things", lessons="l",
-                     lesson="l", topic="t", period="p", when="w", date="d", message="m", noticed="")
+                     lesson="l", topic="t", period="p", when="w", date="d", message="m", noticed="",
+                     reason="r", who="w", whose="w's", people="p")
 
 
 @pytest.mark.parametrize("gender", ["male", "female"])
@@ -131,7 +132,11 @@ def test_every_phrase_resolves_cleanly(key, style, gender):
 def test_gendered_phrases_differ_and_the_rest_do_not():
     gendered = {"got_it", "ask_replace_both", "lesson_kept", "lesson_declined", "clash_queued", "lesson_queued",
                 "lessons_empty", "save_failed", "explain_unknown", "forget_kept", "forget_all_kept", "review_need_ask",
-                "check_first", "check_noted", "check_waiting", "check_nothing"}
+                "check_first", "check_noted", "check_waiting", "check_nothing",
+                # Vision (Phase 6)
+                "look_announce", "read_announce", "photo_announce", "camera_off_done", "camera_is_off", "camera_disabled",
+                "camera_failed", "ask_face_me", "face_saved_me", "face_saved_other", "face_cant_ask", "face_is_known",
+                "who_unknown", "who_am_i_face", "who_am_i_unknown", "numbers_missing", "chess_move", "read_blurry"}
     for key in PHRASES:
         for style in ("hinglish", "devanagari"):
             male, female = (say(key, style, gender=g, **SAMPLE_VALUES) for g in ("male", "female"))

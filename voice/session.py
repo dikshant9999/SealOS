@@ -5,8 +5,10 @@ Hands-free (--hands-free): Seal waits for a wake phrase such as "hey seal" and t
 """
 
 import logging
+import re
 from typing import Callable
 
+from core.spoken import yes_no
 from voice.listen import ListenSettings
 from voice.speak import SpeechQueue
 from voice.text import SpeechSplitter
@@ -27,6 +29,11 @@ class VoiceSession:
         self.brain, self.hear, self.transcriber, self.speech = brain, hear, transcriber, speech
         self.show, self.clock = show, clock
         brain.spoken = True  # answers are heard aloud: one or two short sentences unless the user asks for more
+        brain.announce = self.say  # "Hold it up, I'm looking." is spoken before the camera opens
+        # Permission questions are asked aloud and answered by voice ("yes", "haan", "nahi"), not typed.
+        brain.confirm = self.confirm
+        if getattr(brain, "toolbox", None) is not None:
+            brain.toolbox.confirm = self.confirm
 
     def say(self, text: str) -> None:
         """Print and speak a line Seal says on its own (not a model answer)."""
@@ -34,6 +41,20 @@ class VoiceSession:
         if self.speech is not None:
             self.speech.say(text)
             self.speech.wait()
+
+    def confirm(self, tool, arguments: dict) -> bool:
+        """Ask a yes/no permission question aloud and listen for the answer. Anything but a clear yes is a no."""
+        question = arguments.get("question") or f"Seal wants to {tool.describe(arguments)}. Allow?"
+        question = re.sub(r"\s*\(?y/n\)?\s*$", "", question)
+        for attempt in range(2):
+            self.say(question if attempt == 0 else "Sorry, was that a yes or a no?")
+            heard = self.listen_once()
+            answer = yes_no(heard)
+            if answer is not None:
+                self.show(f"You said: {heard}")
+                return answer
+        self.say("I didn't catch a clear yes, so I'll leave it.")
+        return False
 
     def listen_once(self) -> str:
         """Record one utterance and return it as text ("" if nothing was understood)."""
@@ -143,7 +164,7 @@ def run_voice(brain, settings, *, hands_free: bool = False) -> int:
     try:
         print(f"(Loading the speech model '{settings.speech_model}'. The first time it downloads, which can take a few minutes.)")
         transcriber = WhisperTranscriber(settings.speech_model, settings.speech_device, settings.speech_language)
-        wake_transcriber = WhisperTranscriber(settings.wake_model, settings.speech_device, settings.speech_language) \
+        wake_transcriber = WhisperTranscriber(settings.wake_model, settings.speech_device, settings.speech_language, "Hey Seal.") \
             if hands_free else None
     except ImportError:
         print("Voice mode needs faster-whisper. Install the extras with: python -m pip install -r requirements-voice.txt")

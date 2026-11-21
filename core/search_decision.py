@@ -82,6 +82,38 @@ def sounds_unsure(reply: str) -> bool:
     return bool(UNCERTAIN.search(reply))
 
 
+# A game move, said aloud ("pawn e5", often heard as "Bon E5"; "knight f3", "e2 to e4", "castle kingside"): never a web search.
+_PIECE = r"(?:pawn|pond|pon|pun|bon|born|bone|bonn|knight|night|nite|bishop|rook|rock|queen|king)"
+_CHESS_MOVE = re.compile(
+    rf"^\W*(?:{_PIECE}\s+)?(?:(?:to|takes|captures|x)\s+)?[a-h]\s?[1-8](?:\s*(?:to|takes|captures|x|-)\s*[a-h]\s?[1-8])?"
+    rf"(?:\s+(?:check|mate|checkmate))?\W*$"
+    rf"|^\W*(?:{_PIECE}\s+)?[a-h]\s?[1-8]\s+(?:to|takes|captures)\s+[a-h]\s?[1-8]\W*$"
+    rf"|^\W*(?:castle|castles|castling)(?:\s+(?:kingside|queenside|king side|queen side|short|long))?\W*$"
+    rf"|^\W*(?:o-o(?:-o)?|0-0(?:-0)?)\W*$", re.IGNORECASE)
+_QUESTION_OR_COMMAND = re.compile(
+    r"^\W*(?:who|what|when|where|why|how|which|whose|is|are|was|were|do|does|did|can|could|will|would|should|tell|show|give|explain|"
+    r"search|find|look|define|describe|list|name|play|open|set|start|stop|remind|translate|calculate|"
+    r"kya|kaun|kab|kahan|kaise|kyun|kitna|kitne|batao|bataiye|dikhao|samjhao|क्या|कौन|कब|कहाँ|कहां|कैसे|क्यों|कितना|बताओ|बताइए)\b"
+    r"|\?", re.IGNORECASE)
+
+
+def is_game_move(message: str) -> bool:
+    """A chess-style move such as "pawn e5" or "e2 to e4" (real chess play, with a board, is for a later phase)."""
+    return bool(_CHESS_MOVE.match(message.strip()))
+
+
+def is_unclear_fragment(message: str) -> bool:
+    """A single word that is neither a question, a command nor small talk ("Bon", "pawn"): most likely a mis-heard phrase, so
+    Seal asks what was meant instead of searching or guessing. (Two words can be a title: "Avengers Doomsday".)"""
+    text = message.strip()
+    words = re.findall(r"[^\W_]+", text)
+    if len(words) != 1 or _QUESTION_OR_COMMAND.match(text) or _SMALL_TALK.match(text) or _OPINION.search(text):
+        return False
+    if asks_about_user(text) or _STATEMENT_ABOUT_SELF.match(text) or _ABOUT_SEAL.search(text):
+        return False
+    return detect_intent(text) == "llm"
+
+
 def worth_deciding(message: str) -> bool:
     """A message that could be a factual question or request about the outside world. Small talk, opinions, statements
     about the user and questions about the user's own details or about Seal itself are skipped (maths, timers, memory commands and the like
@@ -89,6 +121,8 @@ def worth_deciding(message: str) -> bool:
     text = message.strip()
     if not any(char.isalnum() for char in text) or _SMALL_TALK.match(text) or _OPINION.search(text):
         return False
+    if is_game_move(text) or is_unclear_fragment(text):
+        return False  # a game move, or a single word: nothing to look up
     if asks_about_user(text) or _STATEMENT_ABOUT_SELF.match(text) or _ABOUT_SEAL.search(text):
         return False
     return detect_intent(text) == "llm"

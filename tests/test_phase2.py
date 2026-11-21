@@ -290,7 +290,8 @@ def test_time_sensitive_questions_are_detected(message, expected):
     assert may_need_current_information(message) is expected
 
 
-def test_time_sensitive_answer_gets_a_note_but_history_stays_clean(isolated_sealos):
+def test_time_sensitive_answer_gets_a_note_but_history_stays_clean(isolated_sealos, monkeypatch):
+    monkeypatch.setenv("SEALOS_TOOL_PERMISSIONS", "web_search=ask")  # nobody to ask: the answer stays unchecked, with the note
     result = quiet(generator=lambda _: "It is Mr X.").respond("who is the president of France?")
     assert result.outdated_note == OUTDATED_NOTE_WEB
     assert result.display_text() == f"It is Mr X.\n\n{OUTDATED_NOTE_WEB}"
@@ -308,6 +309,7 @@ def test_web_backed_answers_get_no_outdated_note(isolated_sealos):
 
 
 def test_streamed_answer_prints_notes_after_the_text(isolated_sealos, monkeypatch, capsys):
+    monkeypatch.setenv("SEALOS_TOOL_PERMISSIONS", "web_search=ask")
     fake_ollama(monkeypatch, chunks=chunks("It is ", "Mr X."))
     inputs = iter(["who is the president of France?", "quit"])
     monkeypatch.setattr("builtins.input", lambda _prompt: next(inputs))

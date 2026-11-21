@@ -526,13 +526,15 @@ def test_a_blocked_web_search_tool_means_no_search(monkeypatch):
     assert brain.respond("Tell me about Avengers Doomsday.").text == "From memory."
 
 
-def test_when_the_user_declines_the_search_seal_does_not_guess():
+def test_when_the_user_declines_the_search_seal_does_not_guess(monkeypatch):
+    monkeypatch.setenv("SEALOS_TOOL_PERMISSIONS", "web_search=ask")
     brain = make_brain("Invented.", decider=lambda *a, **k: "x", searcher=lambda q: pytest.fail("searched"),
                        confirm=lambda tool, arguments: False)
     assert brain.respond("Tell me about Avengers Doomsday.").text == NOT_SEARCHED_REPLY
 
 
-def test_the_ask_permission_is_respected_and_asked_for_the_query():
+def test_the_ask_permission_is_respected_and_asked_for_the_query(monkeypatch):
+    monkeypatch.setenv("SEALOS_TOOL_PERMISSIONS", "web_search=ask")
     asked = []
     brain = make_brain("Out in December.", decider=lambda *a, **k: "Avengers Doomsday plot",
                        confirm=lambda tool, arguments: asked.append((tool.name, arguments)) or True)
@@ -544,7 +546,24 @@ def test_the_search_is_in_the_audit_log(caplog):
     caplog.set_level("INFO")
     brain = make_brain("Out in December.", decider=lambda *a, **k: "Avengers Doomsday plot")
     brain.respond("Tell me about Avengers Doomsday.")
-    assert "tool_audit tool=web_search caller=model outcome=ok" in caplog.text
+    assert "tool_audit tool=web_search caller=user outcome=ok" in caplog.text  # no question was asked: a decided search is allowed
+
+
+def test_a_search_seal_decides_on_itself_runs_without_asking():
+    asked, searched = [], []
+    brain = make_brain("Out in December.", decider=lambda *a, **k: "Avengers Doomsday plot", searcher=lambda q: searched.append(q) or RESULTS,
+                       confirm=lambda tool, arguments: asked.append(tool.name) or False)
+    brain.respond("Tell me about Avengers Doomsday.")
+    assert searched == ["Avengers Doomsday plot"] and asked == []
+
+
+def test_a_search_after_an_unsure_answer_runs_without_asking_too():
+    asked, searched = [], []
+    brain = make_brain(lambda prompt: "I'm not sure, I believe it is 2030." if not any("WEB-SEARCH" in str(m["content"]) for m in prompt)
+                       else "It comes out in December.", decider=lambda *a, **k: False, searcher=lambda q: searched.append(q) or RESULTS,
+                       confirm=lambda tool, arguments: asked.append(tool.name) or False)
+    brain.respond("who is the current prime minister of the UK?")
+    assert searched and asked == []
 
 
 def test_a_spoken_answer_from_search_results_is_short_too():

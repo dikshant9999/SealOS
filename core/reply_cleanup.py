@@ -43,6 +43,14 @@ _SELF_NAME = re.compile(r"\b(i'm|i am|im|this is|my name is|call me|i go by)\s+"
 _SERVICE_TITLE = re.compile(
     r"(\bseal)\s*,?\s*(?:and\s+)?(?:i'm |i am |as )?your\s+(?:(?:own|personal|trusty|loyal|virtual|digital|local|friendly|helpful)\s+)+"
     r"(?:AI\s+|artificial intelligence\s+)?(?:assistant|helper|butler|servant)\b", re.IGNORECASE)
+# "I'm just the AI assistant here to help you", "I'm your personal AI assistant": Seal is Seal, not a role. And "As your personal
+# AI assistant, ..." or a bare "your personal AI assistant" becomes Seal.
+_ADJECTIVES = r"(?:(?:own|personal|trusty|loyal|virtual|digital|local|friendly|helpful|dedicated|faithful)\s+)"
+_ROLE = (r"\b(i'm|i am|im)\s+(?:(?:just|only|simply|merely)\s+)?(?:(?:your|the|a|an)\s+)?" + _ADJECTIVES + r"*"
+         r"(?:(?:AI|artificial intelligence|language model|voice)\s+)?(?:assistant|helper|butler|servant)\b"
+         r"(?:\s+(?:right\s+)?here)?(?:\s+to\s+(?:help|assist|serve)(?:\s+(?:you|out))?)?")
+_SERVICE_ROLE = re.compile(_ROLE, re.IGNORECASE)
+_YOUR_ROLE = re.compile(r"\byour\s+" + _ADJECTIVES + r"+(?:(?:AI|artificial intelligence)\s+)?(?:assistant|helper|butler|servant)\b", re.IGNORECASE)
 # An em or en dash is not speakable and not how a friend writes: a comma, or a full stop before a new sentence.
 _DASH = re.compile(r"\s*[—–]\s*(\S?)")
 # A dash between two numbers is a range ("6–12 minutes"): said aloud it is "6 to 12", not "6, 12".
@@ -60,6 +68,8 @@ def _dash(match: re.Match) -> str:
 def _tidy(text: str) -> str:
     text = _SELF_NAME.sub(lambda m: m.group(1) + " Seal", text)
     text = _SERVICE_TITLE.sub(r"\1", text)
+    text = _SERVICE_ROLE.sub(lambda m: m.group(1) + " Seal", text)
+    text = _YOUR_ROLE.sub("Seal", text)
     return _DASH.sub(_dash, text)
 
 # In Hindi and Hinglish Seal always says "aap" to the user; the models sometimes slip into "tum" anyway.

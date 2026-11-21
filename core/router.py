@@ -295,10 +295,167 @@ def may_need_current_information(message: str) -> bool:
     return is_question and bool(_TIME_SENSITIVE.search(text)) and not _FIRST_PERSON.search(text) and not _SETTLED_PAST.search(text)
 
 
+# ---------------------------------------------------------------- vision (the camera)
+_SEAL = r"^(?:(?:hey |ok |okay )?seal[, ]+)?(?:(?:please|can you|could you|will you|would you|now|just|ok|okay)[, ]+)*"
+_END = r"(?:[, ]+(?:please|seal|buddy|yaar|bhai|now|for me))*[\s.!?।]*$"
+_CAMERA = r"(?:(?:the|your|my) )?(?:camera|webcam|vision)"
+_VISION_OFF = re.compile(
+    rf"{_SEAL}(?:turn|switch|shut) (?:off {_CAMERA}|{_CAMERA} off){_END}|{_SEAL}{_CAMERA} (?:off|band(?: karo| kar do| kardo| kariye)?|bandh karo){_END}"
+    rf"|{_SEAL}(?:stop|don'?t|do not|no more) (?:using|use|looking through|watching through) {_CAMERA}\b"
+    r"|कैमरा बंद")
+_VISION_ON = re.compile(
+    rf"{_SEAL}(?:turn|switch) (?:on {_CAMERA}|{_CAMERA} on){_END}|{_SEAL}{_CAMERA} (?:on|chalu(?: karo| kar do| kariye)?|on karo){_END}"
+    rf"|{_SEAL}(?:start|you can start) using {_CAMERA}\b|{_SEAL}you can use {_CAMERA}(?: again)?{_END}|कैमरा (?:चालू|ऑन)")
+_VISION_PHOTO = re.compile(rf"{_SEAL}(?:take|click|snap) (?:a |me a |one )?(?:photo|picture|pic|snapshot)\b|\bphoto (?:lo|le lo|khicho|kheencho|click karo)\b"
+                           r"|फ़?फोटो (?:लो|खींचो)")
+_FACE_ENROLL = re.compile(
+    rf"{_SEAL}(?:remember|learn|save|memori[sz]e) (?:my face|how i look|me by my face){_END}|\bmera chehra (?:yaad rakh(?:o|na|iye)|pehchano)\b"
+    r"|मेरा चेहरा याद रख")
+# "This is my mom" / "this is Rahul" / "remember Rahul's face": only people, so "this is my car" is not a face.
+_RELATIONS = (r"mom|mum|mother|mommy|mummy|maa|mumma|dad|father|daddy|papa|dada|dadi|nana|nani|grandma|grandmother|grandpa|grandfather"
+              r"|sister|brother|bhai|didi|bhaiya|wife|husband|son|daughter|friend|best friend|girlfriend|boyfriend|uncle|aunt|aunty"
+              r"|chacha|chachi|mama|mami|cousin|roommate|teacher|boss|colleague|neighbou?r")
+_FACE_ENROLL_OTHER = re.compile(
+    rf"{_SEAL}(?:this is|meet|say hi to|say hello to) (?:my )?(?P<rel>{_RELATIONS})(?: (?P<named>[a-z][a-z'-]+))?{_END}"
+    rf"|{_SEAL}(?:remember|learn|save) (?P<who>[a-z][a-z' -]{{0,30}}?)(?:'s|s') face{_END}"
+    rf"|^(?:ye|yeh) (?:meri |mere )?(?P<hrel>{_RELATIONS}) ha(?:i|in){_END}")
+_FACE_FORGET = re.compile(
+    rf"{_SEAL}(?:forget|delete|remove|erase) (?:my face|(?P<who>[a-z][a-z' -]{{0,30}}?)(?:'s|s') face|the face of (?P<of>[a-z][a-z' -]{{0,30}})){_END}"
+    r"|\bmera chehra bh(?:oo|u)l ja|मेरा चेहरा भूल जा")
+_FACE_WHO = re.compile(
+    rf"{_SEAL}(?:who(?:'s| is) (?:there|this|here|in front of (?:you|the camera)|with me)|who am i|who are they"
+    rf"|(?:(?:can|could|do|will|would) you (?:please |really |actually |even |now |be able to )*|are you able to |(?:please )?try (?:to )?)"
+    rf"(?:see|spot|notice|find|detect) (?:me|my face|(?:the|a) (?:face|person)|(?:the )?faces?|any ?one|someone|people)\b(?: (?:in|on|through|at) [a-z ]{{1,30}})?"
+    rf"|do you (?:know|recogni[sz]e) (?:me|who (?:this|that) is|this person|them|him|her)|can you see me|do you see me"
+    rf"|who do you see|who can you see){_END}"
+    r"|^(?:ye |yeh |wahan |vahan |saamne |samne |aage )?kaun hai(?: (?:ye|yeh|wahan|saamne|samne))?\W*$|^main kaun (?:hoon|hun|hu)\W*$"
+    r"|^(?:ये |यह |सामने )?कौन है[\s?।]*$|^मैं कौन हूँ[\s?।]*$")
+_VISION_READ = re.compile(
+    rf"{_SEAL}read (?:this|this out|the note|this note|my note|this page|the page|what(?:'s| is) written|what it says)"
+    rf"(?: (?:note|page|paper|card|out|aloud|out loud|to me))*{_END}"
+    rf"|{_SEAL}what(?:'s| is| does) this say{_END}|{_SEAL}what does (?:this|that|the note) say{_END}"
+    rf"|{_SEAL}what(?:'s| is) written(?: (?:here|on (?:this|it|that)|in (?:this|it|that)))?{_END}"
+    r"|^(?:ye|yeh|isko|ise|isse) (?:padh(?:o|iye|ke (?:batao|sunao)|kar (?:batao|sunao))|padhna)\W*$|^(?:isme|is ?me|is par|ispe|is pe) kya likha (?:hai|h)\W*$"
+    r"|^kya likha (?:hai|h)\W*$|^padh(?:o|iye|ke sunao)\W*$|^(?:ये |इसे |इसको )?पढ़(?:ो|िए|कर सुनाओ)[\s।]*$|^(?:इसमें |इस पर )?क्या लिखा है[\s?।]*$")
+_VISION_LOOK = re.compile(
+    rf"{_SEAL}(?:what (?:do|can) you see|what(?:'s| is) in front of (?:you|the camera)|what am i (?:holding|wearing|showing(?: you)?)"
+    rf"|look at (?:this|that|me|it)|have a look|take a look|what(?:'s| is) this(?: thing| object)?(?: in my hand)?|what do you think this is"
+    rf"|how (?:do|does|did|am) i look(?:ing)?(?: like)?(?: (?:today|now|right now|here|to you))?|what do i look like|do i look [a-z ]{{1,20}}"
+    rf"|describe what you see|describe (?:me|what you see (?:through|in) the camera)){_END}"
+    # Questions about seeing, looking or the camera: "can you see ...", "try to see ...", "is the camera working".
+    rf"|{_SEAL}(?:(?:can|could|do|will|would) you (?:please |really |actually |even |now |be able to )*|are you able to |"
+    rf"(?:please )?(?:try|trying|try and|let'?s see if you can) (?:to )?(?:really |actually )?)"
+    rf"(?:see|look at|look through|view|notice|spot|check)\b(?!.*\bwhat i mean)(?=.*\b(?:me|your face|face|camera|webcam|anything|something|"
+    rf"anyone|someone|any ?one|in front|through)\b|.*\b(?:this|that|it)[\s.?!]*$)"
+    rf"|{_SEAL}(?:is|are) (?:the |your |my )?(?:camera|webcam) (?:working|on|open|connected|ready)\b"
+    r"|^(?:ab |abhi )?(?:tumhe |aapko |tujhe )?kya dikh (?:raha|rahaa) (?:hai|h)\W*$|^kya dikhta hai\W*$|^(?:ye|yeh|yah) kya hai\W*$"
+    r"|^(?:dekho|dekhiye|ise dekho|isko dekho|ye dekho)\W*$|^mere haath (?:mein|me) kya hai\W*$"
+    r"|^(?:तुम्हें |आपको )?क्या दिख रहा है[\s?।]*$|^(?:ये|यह) क्या है[\s?।]*$|^(?:देखो|ये देखो)[\s।]*$")
+
+
+# Speech recognition mishears short commands, especially Hindi ones ("ye padho" -> "ये पर हो"). These are matched loosely, but
+# only when the whole message is two to four words, so a normal sentence never triggers the camera.
+_NUQTA = "़"
+_CAMERA_WORDS = frozenset({"camera", "kamera", "cameras", "webcam", "कैमरा", "कैमरे", "कैमेरा", "केमरा", "कमरा"})
+_OFF_WORDS = frozenset({"off", "of", "awf", "ऑफ", "बंद", "बन्द", "band", "bandh", "bund", "bhand"})
+_ON_WORDS = frozenset({"on", "ऑन", "चालू", "चालु", "chalu", "chaalu", "shuru", "start"})
+_READ_PHRASES = ("ye padho", "yeh padho", "ye padhiye", "isko padho", "ise padho", "ye padh ke batao", "ये पढ़ो", "यह पढ़ो", "ये पढ़िए",
+                 "इसे पढ़ो", "इसको पढ़ो")
+_LOOK_PHRASES = ("kya dikh raha hai", "kya dikhta hai", "tumhe kya dikh raha hai", "aapko kya dikh raha hai", "isme kya likha hai",
+                 "kya likha hai", "क्या दिख रहा है", "इसमें क्या लिखा है", "क्या लिखा है")
+_KNOWN_MISHEARINGS = {  # heard -> what was said; each one was heard in real use or is a close sibling of it
+    "ये पर हो": "vision_read", "ये पड़ो": "vision_read", "ये पाओ": "vision_read", "ये पढो": "vision_read", "यह पर हो": "vision_read",
+    "ये बढ़ो": "vision_read", "ये परो": "vision_read", "ye pado": "vision_read", "ye pardo": "vision_read", "ye parho": "vision_read",
+    "ye padhu": "vision_read", "yeh pado": "vision_read", "ye padho ji": "vision_read", "padiye": "vision_read", "padhiye": "vision_read",
+    "पढ़िए": "vision_read", "पढ़िये": "vision_read", "पड़िए": "vision_read", "पर हिए": "vision_read",
+}
+
+
+_DANDA = "।॥"
+
+
+def _plain(text: str) -> str:
+    """Lower case, words only, the nuqta (the dot under ढ़ ड़ फ़) dropped: "ये पढ़ो!" -> "ये पढो"."""
+    return " ".join(re.findall(r"[\wऀ-ॿ]+", text.lower().translate({ord(mark): None for mark in _NUQTA + _DANDA}).replace("न्न", "न")))
+
+
+def _close(heard: str, phrases: tuple[str, ...], threshold: float) -> bool:
+    from difflib import SequenceMatcher
+    squeezed = heard.replace(" ", "")
+    return any(SequenceMatcher(None, squeezed, _plain(phrase).replace(" ", "")).ratio() >= threshold for phrase in phrases)
+
+
+def _misheard_vision_command(text: str) -> str | None:
+    """A vision command that speech recognition got slightly wrong, or None. Only whole messages of two to four words (one
+    word only from a short list of known mishearings), so "my GPU is slow today" or "ye kya hai bhai" stay chat."""
+    heard = _plain(text)
+    words = heard.split()
+    if not 1 <= len(words) <= 4:
+        return None
+    if heard in {_plain(key) for key in _KNOWN_MISHEARINGS}:
+        return next(value for key, value in _KNOWN_MISHEARINGS.items() if _plain(key) == heard)
+    if len(words) < 2:
+        return None
+    if len(words) == 2 and words[0] in _CAMERA_WORDS:
+        if words[1] in _OFF_WORDS:
+            return "vision_off"
+        if words[1] in _ON_WORDS:
+            return "vision_on"
+    if _close(heard, _READ_PHRASES, 0.8):
+        return "vision_read"
+    if _close(heard, _LOOK_PHRASES, 0.85):
+        return "vision_look"
+    return None
+
+
+def vision_command(message: str) -> str | None:
+    """The camera request a message makes, or None: 'vision_off', 'vision_on', 'vision_photo', 'face_forget',
+    'face_enroll', 'face_who', 'vision_read' or 'vision_look'."""
+    text = message.lower().strip()
+    if _VISION_OFF.search(text):
+        return "vision_off"
+    if _VISION_ON.search(text):
+        return "vision_on"
+    if _FACE_FORGET.search(text):
+        return "face_forget"
+    if _FACE_ENROLL.search(text) or _FACE_ENROLL_OTHER.search(text):
+        return "face_enroll"
+    if _VISION_PHOTO.search(text):
+        return "vision_photo"
+    if _FACE_WHO.search(text):
+        return "face_who"
+    if _VISION_READ.search(text):
+        return "vision_read"
+    if _VISION_LOOK.search(text):
+        return "vision_look"
+    return _misheard_vision_command(text)
+
+
+def face_person(message: str) -> str:
+    """Whose face a message is about: "me" for the user, otherwise the name or relation ("mom", "Rahul")."""
+    text = message.lower().strip()
+    found = _FACE_FORGET.search(text) or _FACE_ENROLL_OTHER.search(text)
+    if found:
+        groups = found.groupdict()
+        relation = groups.get("rel") or groups.get("hrel")
+        if relation and groups.get("named"):
+            return groups["named"].strip().title()  # "this is my friend rahul" -> Rahul
+        who = (relation or groups.get("who") or groups.get("of") or "").strip()
+        who = re.sub(r"^(?:my|mera|meri|mere) ", "", who)
+        if who and who not in {"my", "me"}:
+            return who if relation or who in _RELATION_WORDS else who.title()
+    return "me"
+
+
+_RELATION_WORDS = frozenset(_RELATIONS.split("|"))
+
+
 def detect_intent(message: str) -> str:
     text = message.lower().strip()
     if text in {"exit", "quit"}:
         return "exit"
+    if command := vision_command(message):
+        return command
     if _ARITHMETIC.fullmatch(text) or math_expression(text):
         return "calculator"
     if _ALARM.search(text):

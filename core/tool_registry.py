@@ -196,6 +196,10 @@ class ToolRegistry:
             raise ValueError(f"Tool permissions must be allow, ask or block (check: {', '.join(bad)}).")
         self._overrides.update(policies)
 
+    def explicitly(self, name: str) -> str | None:
+        """The policy the user set for this tool in the settings ("allow", "ask" or "block"), or None when they did not."""
+        return self._overrides.get(name)
+
     def policy(self, name: str) -> str:
         return self._overrides.get(name) or DEFAULT_POLICY[self._tools[name].risk]
 

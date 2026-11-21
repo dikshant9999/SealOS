@@ -51,7 +51,16 @@ def test_personal_and_ordinary_messages_stay_local(message):
 
 
 @pytest.mark.parametrize("message", PERSONAL_MESSAGES)
-def test_brain_never_sends_personal_messages_to_web_search(message):
+def test_brain_never_sends_personal_messages_to_web_search(message, monkeypatch):
+    # With web_search = "ask" and nobody to ask, nothing leaves the machine unless the user said "search ..." themselves.
+    monkeypatch.setenv("SEALOS_TOOL_PERMISSIONS", "web_search=ask")
+    searched = []
+    assert spy_brain(searched).chat(message).startswith("Local answer.")
+    assert searched == []
+
+
+@pytest.mark.parametrize("message", [m for m in PERSONAL_MESSAGES if m != "who is the president of France"])
+def test_personal_messages_are_not_searched_even_when_searching_needs_no_asking(message):
     searched = []
     assert spy_brain(searched).chat(message).startswith("Local answer.")
     assert searched == []

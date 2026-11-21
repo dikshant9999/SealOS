@@ -106,9 +106,40 @@ def is_offer(text: str) -> bool:
 OFFER_MIN_WORDS = 15  # a cut-off reply shorter than this is chat ("I'm fine, thanks. Nice to talk."), not something with more to tell
 
 
+# A reply that has no "details" to offer: a refusal or "I can't", an apology, a confirmation, a greeting or small talk.
+_NOT_AN_ANSWER = re.compile(
+    r"\b(?:can'?t|cannot|can not|couldn'?t|could not|won'?t|unable|not able|don'?t (?:know|have|see|remember|think)|do not (?:know|have|see)|"
+    r"didn'?t (?:find|catch|see)|no (?:idea|way|camera|body)|sorry|apolog\w+|i'?m afraid|not sure|haven'?t|hasn'?t|isn'?t (?:something|possible)|"
+    r"not (?:something|possible|available)|nothing|nobody|no one|i'?m just|i am just)\b"
+    r"|मुझे नहीं|नहीं (?:पता|सकत|दिख|मिल)|माफ़|माफ|\b(?:nahi (?:pata|sakt\w*|mil\w*|dikh\w*)|maaf|mujhe nahi|nahi kar sakt\w*)\b",
+    re.IGNORECASE)
+_SMALL_TALK_OPENER = re.compile(
+    r"^\W*(?:hey|hi|hello|hiya|thanks|thank you|you'?re welcome|no problem|no worries|good (?:morning|afternoon|evening|night)|bye|goodbye|"
+    r"i'?m (?:doing )?(?:good|great|fine|well|okay|ok|here)|doing (?:good|great|well|fine)|all good|glad|nice|haha|ha ha|lol|oh|aw+|"
+    r"okay|ok|alright|got it|done|noted|understood|of course|sure thing|will do|absolutely|"
+    r"namaste|namaskar|theek hai|ho gaya|accha|acha|shukriya|dhanyavaad|नमस्ते|ठीक है|हो गया|अच्छा|शुक्रिया|धन्यवाद)\b",
+    re.IGNORECASE)
+
+
+def worth_offering(kept: str) -> bool:
+    """Whether the cut-off reply is an answer with more to tell. Not after a refusal ("I can't see anything"), a confirmation
+    ("Okay, done") or small talk: there are no details to want."""
+    return not (_NOT_AN_ANSWER.search(kept) or _SMALL_TALK_OPENER.match(kept))
+
+
+def yes_no(message: str) -> bool | None:
+    """True for a yes, False for a no ("no", "nahi", "नहीं", "don't"), None when it is neither (or unclear)."""
+    text = message.strip()
+    if is_yes(text):
+        return True
+    if _NO.match(text):
+        return False
+    return None
+
+
 def with_offer(kept: str, style: str | None) -> str:
     kept = kept.rstrip()
-    return kept if is_offer(kept) or len(kept.split()) < OFFER_MIN_WORDS else f"{kept} {offer_for(style)}"
+    return kept if is_offer(kept) or len(kept.split()) < OFFER_MIN_WORDS or not worth_offering(kept) else f"{kept} {offer_for(style)}"
 
 
 def _needless_offer(text: str, complete: bool) -> tuple[int | None, bool]:
@@ -166,7 +197,8 @@ class SpokenTrimmer:
             self.done = True
             tail = self._full[self._sent:cut]
             kept = self._full[:cut]
-            offer = "" if self.long_answer or is_offer(kept) or len(kept.split()) < OFFER_MIN_WORDS else " " + offer_for(self.style)
+            offer = "" if (self.long_answer or is_offer(kept) or len(kept.split()) < OFFER_MIN_WORDS
+                           or not worth_offering(kept)) else " " + offer_for(self.style)
             self.emit(tail.rstrip() + offer)
             self._sent = cut
             return
@@ -205,6 +237,17 @@ _YES = re.compile(
     r"tell me|bataiye|batao|do|sir|seal|ok|okay))*\W*$",
     re.IGNORECASE,
 )
+
+
+_NO = re.compile(
+    r"^\W*(?:no|nope|nah|never|don'?t|do not|not now|no thanks|no thank you|stop|cancel|negative|nahi|nahin|na|mat|nahi nahi|नहीं|नही|ना|मत)"
+    r"(?:\W+(?:please|thanks|thank you|don'?t|do it|sir|seal|ji|karo|karna|kijiye|yaar|thanks))*\W*$",
+    re.IGNORECASE)
+
+
+def is_yes(message: str) -> bool:
+    """A plain yes ("yes", "sure", "haan", "जी हाँ")."""
+    return bool(_YES.match(message.strip()))
 
 
 def wants_long_answer(message: str, previous_answer: str = "") -> bool:

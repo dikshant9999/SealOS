@@ -3,6 +3,7 @@
 import logging
 import re
 import threading
+import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from time import monotonic, perf_counter
@@ -11,6 +12,7 @@ from typing import Callable
 from commands.time_tools import SystemClock, TimerManager, Stopwatch, parse_duration_seconds
 from commands.web_search import WebSearchError, web_search
 from core import chat_search
+from core import answer_check
 from core.config import ConfigurationError, load_settings
 from core.context_selector import select_context
 from core import memory_commands, search_decision, spoken
@@ -22,12 +24,14 @@ from core.model_tools import MAX_CALLS_PER_ROUND, MAX_TOOL_ROUNDS, ToolBox, migh
 from core.phrases import lessons_word, say, set_gender, things
 from core.prompt_builder import build_prompt, describe_now, detect_reply_style
 from core.reply_cleanup import ReplyCleaner, clean_reply
-from core.router import (detect_intent, extract_search_query, is_search_request, math_expression, may_need_current_information,
-                         needs_deep_thinking, say_request, search_topic)
+from core.router import (detect_intent, extract_search_query, face_person, is_search_request, math_expression,
+                         may_need_current_information, needs_deep_thinking, say_request, search_topic)
 from core.text_match import stem, keywords
-from core.tool_registry import ALLOW, BLOCK, Tool, ToolInputError, ToolNotAllowedError, UnknownToolError
+from core.tool_registry import ALLOW, ASK, BLOCK, Tool, ToolInputError, ToolNotAllowedError, UnknownToolError
 from core.web_context import build_web_context
 from llm.ollama_client import LLMError, generate, generate_stream
+from vision.faces import OWNER
+from vision.service import Vision, VisionUnavailable
 from memory.manager import (MULTI_VALUE_KEYS, add_lesson, add_suggestions, forget_all_memories, forget_lessons, forget_memories,
                             load_history, load_history_archive, load_lessons, load_memory, load_memory_provenance, load_suggestions,
                             normalise_key, replace_memory, save_extracted_memories, save_history, save_suggestions, saved_values)
@@ -54,6 +58,15 @@ MEMORY_TOOLS = {
     "memory_forget": "forget_memory", "memory_forget_all": "forget_all_memories", "memory_review": "review_noticed",
     "memory_saved_check": "check_saved", "lessons_list": "list_lessons", "lesson_forget": "forget_lesson",
 }
+# Camera requests run as one tool, "camera", on the registry: only on the user's command (never offered to the model), it
+# can be turned off in tool_permissions, and every use goes in the audit log. Router intent -> the tool's action.
+CAMERA_ACTIONS = {"vision_look": "look", "vision_read": "read", "vision_photo": "photo", "face_enroll": "remember_face",
+                  "face_who": "who", "face_forget": "forget_face"}
+VISION_INTENTS = frozenset(CAMERA_ACTIONS) | {"vision_on", "vision_off"}
+READ_ALOUD_WORDS = 120  # a longer note is read aloud in parts, asking before going on
+_READ_ON = re.compile(r"^\W*(?:(?:ok(?:ay)?|yes|haan|ha|ji)\W+)?(?:read on|keep reading|continue reading|read the rest|read more|aage padh(?:o|iye)"
+                      r"|aage|baaki padh(?:o|iye)|आगे पढ़(?:ो|िए)|आगे)(?:\W+please)?\W*$", re.IGNORECASE)
+_WHO_AM_I = re.compile(r"\bwho am i\b|\bmain kaun (?:hoon|hun|hu)\b|मैं कौन")
 # Used only to word yes/no questions about memory ("Seal wants to forget ... Allow? y/n").
 _MEMORY_QUESTION = Tool("memory_change", "Change saved memories.", lambda _: None, {"what": {"type": "string"}},
                         action=lambda arguments: arguments["what"])
@@ -88,6 +101,24 @@ def _without_repeats(context: list[dict], message: str) -> tuple[list[dict], int
         skip_reply = False
         kept.append(entry)
     return kept, repeats, earlier
+
+
+def _reading_parts(text: str, limit: int) -> tuple[str, str]:
+    """(the part to read now, the rest): whole lines up to about ``limit`` words; a longer first line is cut after a
+    sentence, or at the limit if it has no sentence end."""
+    lines, kept, count = text.split("\n"), [], 0
+    for index, line in enumerate(lines):
+        words = len(line.split())
+        if kept and count + words > limit:
+            return "\n".join(kept).strip(), "\n".join(lines[index:]).strip()
+        if not kept and words > limit:
+            tokens = line.split()
+            cut = next((i + 1 for i in range(limit - 1, limit // 3, -1) if re.search(r"[.!?।]$", tokens[i])), limit)
+            rest = " ".join(tokens[cut:])
+            return " ".join(tokens[:cut]), "\n".join([rest, *lines[index + 1:]]).strip()
+        kept.append(line)
+        count += words
+    return "\n".join(kept).strip(), ""
 
 
 def _has_words(message: str) -> bool:
@@ -254,7 +285,7 @@ class Brain:
                  memory_replacer=replace_memory, suggester=suggest_memories, suggestion_adder=add_suggestions,
                  suggestions_loader=load_suggestions, suggestions_saver=save_suggestions, notice: bool | None = None,
                  lesson_extractor=extract_lesson, lessons_loader=load_lessons, lesson_adder=add_lesson, lesson_forgetter=forget_lessons,
-                 archive_loader=load_history_archive, search_decider=None):
+                 archive_loader=load_history_archive, search_decider=None, vision=None, sleep=time.sleep):
         self.generator = generator
         # Streaming uses the real Ollama stream only with the real generator; injected generators are
         # replayed as a single piece so tests and alternative backends behave the same way.
@@ -302,6 +333,16 @@ class Brain:
         self.toolbox = ToolBox(self.clock, self.stopwatch, self.timers, searcher=lambda query: self.searcher(query), confirm=confirm,
                                workspace_dir=settings.workspace_dir)
         self._register_memory_tools()
+        # Vision (Phase 6): the camera, the vision model and saved faces. Nothing is opened until a request needs it.
+        self.vision = vision if vision is not None else Vision(settings)
+        self.announce = None  # voice mode speaks the short line said before the camera opens; otherwise it is a status note
+        self.look_delay = 2.0  # seconds between that line and the capture, to hold the thing up
+        self.read_delay = 4.0  # a note takes longer to pick up and hold steady than a face or an object
+        self.sleep = sleep
+        self._last_seen = None  # the last note Seal read, for "save this" / "summarise it"
+        self._reading_rest = ""  # the rest of a long note, read on after "go on"
+        self._camera_turn = ([], False, None)  # history, whether it can be saved, and on_status while the camera tool runs
+        self._register_camera_tool()
         try:
             self.toolbox.set_policies(settings.tool_permissions)
         except UnknownToolError as error:
@@ -358,6 +399,202 @@ class Brain:
         for name, description, run, risk, action in tools:
             self.toolbox.register(Tool(name, description, run, message, ("message",), offered_to_model=False, risk=risk,
                                        action=lambda _arguments, action=action: action, label="memory", timeout_seconds=None))
+
+    # ------------------------------------------------------------------------------------------------ vision
+    def _register_camera_tool(self) -> None:
+        """The camera is "sensitive": a direct request ("what do you see") is its own consent, anything else would ask."""
+        actions = sorted(set(CAMERA_ACTIONS.values()))
+        self.toolbox.register(Tool(
+            "camera", "Use the camera: look, read a note, take a photo, or recognise, remember or forget faces.",
+            lambda arguments: self._camera_action(arguments["action"], arguments["message"]),
+            {"action": {"type": "string", "enum": actions}, "message": {"type": "string", "maxLength": 4000}},
+            ("action", "message"), offered_to_model=False, risk="sensitive",
+            action=lambda arguments: "forget a saved face" if arguments.get("action") == "forget_face" else "use the camera",
+            label="camera", timeout_seconds=None))
+
+    def _vision_turn(self, intent: str, message: str, history: list[dict], history_available: bool, on_status) -> ChatResult:
+        def record(reply: str, **details) -> ChatResult:
+            return self._record_exchange(message, reply, history, history_available, intent=intent, **details)
+
+        if intent == "vision_off":
+            already = not self.vision.enabled
+            try:
+                self.vision.set_camera(False)
+            except OSError:
+                logger.error("Could not save the camera setting.", exc_info=True)
+            return record(self._say("camera_already_off" if already else "camera_off_done"))
+        if intent == "vision_on":
+            if not self.vision.allowed:
+                return record(self._say("camera_disabled"))
+            try:
+                self.vision.set_camera(True)
+            except OSError:
+                logger.error("Could not save the camera setting.", exc_info=True)
+            return record(self._say("camera_on_done"))
+        if intent != "face_forget":  # forgetting a saved face needs no camera
+            if not self.vision.allowed:
+                return record(self._say("camera_disabled"))
+            if not self.vision.camera_on:
+                return record(self._say("camera_is_off"))
+        self._camera_turn = (history, history_available, on_status)
+        try:
+            return self.toolbox.call("camera", {"action": CAMERA_ACTIONS[intent], "message": message}, requested_by_user=True)
+        except (ToolInputError, ToolNotAllowedError) as error:
+            return ChatResult(error.user_message, intent)
+        finally:
+            self._camera_turn = ([], False, None)
+
+    def _capture(self, line_key: str, delay: float | None = None):
+        """Say the short line ("Hold it up, I'm looking."), give the user a moment, then take one frame."""
+        line = self._say(line_key)
+        on_status = self._camera_turn[2]
+        if self.announce is not None:
+            self.announce(line)
+        elif on_status is not None:
+            on_status(line)
+        wait = self.look_delay if delay is None else delay
+        if wait:
+            self.sleep(wait)
+        logger.info("Capturing now, %.1f s after the announcement.", wait)
+        return self.vision.capture()
+
+    def _camera_action(self, action: str, message: str) -> ChatResult:
+        intent = next(name for name, value in CAMERA_ACTIONS.items() if value == action)
+        history, history_available, _on_status = self._camera_turn
+
+        def record(reply: str, used_camera: bool = True, **details) -> ChatResult:
+            labels = ("camera",) if used_camera else ()
+            return self._record_exchange(message, reply, history, history_available, intent=intent,
+                                         tools_used=labels, tool_labels=labels, **details)
+
+        try:
+            if action == "look":
+                frame = self._capture("look_announce")
+                answer = clean_reply(self.vision.describe(frame, message, self._style), message)
+                return record(spoken.shorten(answer, self._style) if self.spoken else answer)
+            if action == "read":
+                return record(self._read(self._capture("read_announce", self.read_delay)))
+            if action == "photo":
+                from vision.camera import save_photo
+                path = save_photo(self._capture("photo_announce"), self.vision.settings.user_dir / "photos")
+                return record(self._say("photo_saved", name=str(path)))
+            if action == "who":
+                return record(self._who(message))
+            if action == "remember_face":
+                return self._remember_face(message, record)
+            return self._forget_face(message, record)
+        except VisionUnavailable as error:
+            logger.warning("Vision failed: %s", error)
+            return ChatResult(self._say("camera_failed", reason=error.user_message), intent, error="VisionError")
+        except OSError:
+            logger.error("Vision could not save or read a file.", exc_info=True)
+            return ChatResult(self._say("camera_failed", reason=""), intent, error="VisionError")
+
+    def _read(self, frame) -> str:
+        """Read the note aloud in full; in voice mode a long note is read in parts. The text is kept for "save this"."""
+        from vision.camera import brightness, frame_problem, sharpness
+        problem = frame_problem(frame)
+        logger.log(logging.WARNING if problem else logging.INFO, "Read request: frame brightness %.0f, sharpness %.0f%s.",
+                   brightness(frame), sharpness(frame),
+                    f" (looks {problem})" if problem else "")
+        text = self.vision.transcribe(frame)
+        self._reading_rest = ""
+        if not text:
+            logger.warning("The vision model found no writing in the frame (%s).", problem or "frame looks fine")
+            return self._say({"dark": "read_dark", "blurry": "read_blurry"}.get(problem, "read_nothing"))
+        self._last_seen = text
+        part, self._reading_rest = _reading_parts(text, READ_ALOUD_WORDS) if self.spoken else (text, "")
+        return f"{self._say('read_intro')}\n{part}" + (f"\n\n{self._say('read_more')}" if self._reading_rest else "")
+
+    def _read_on(self, message: str, history: list[dict], history_available: bool) -> ChatResult:
+        part, self._reading_rest = _reading_parts(self._reading_rest, READ_ALOUD_WORDS)
+        reply = part + (f"\n\n{self._say('read_more')}" if self._reading_rest else "")
+        return self._record_exchange(message, reply, history, history_available, intent="vision_read")
+
+    def _owner_name(self) -> str | None:
+        try:
+            values = _flat(value for _category, value in saved_values(self.memory_loader(), "name"))
+        except OSError:
+            return None
+        return str(values[0]) if values else None
+
+    def _face_name(self, who: str, possessive: bool = False) -> str:
+        """How Seal speaks of an enrolled person: "your mom", "Rahul"; in Hindi and Hinglish the plain label ("mom")."""
+        if self._style is None and who.islower():
+            return f"your {who}'s" if possessive else f"your {who}"
+        return f"{who}'s" if possessive and self._style is None else who
+
+    def _who(self, message: str) -> str:
+        frame = self._capture("look_announce" if not _WHO_AM_I.search(message.lower()) else "face_announce")
+        faces = self.vision.find_faces(frame)
+        store = self.vision.store
+        names = [store.identify(face.embedding) for face in faces]
+        if _WHO_AM_I.search(message.lower()):
+            if OWNER not in names:
+                return self._say("face_none") if not faces else self._say("who_am_i_unknown")
+            name = self._owner_name()
+            return self._say("who_am_i_named", name=name) if name else self._say("who_am_i_face")
+        if not faces:
+            return self._say("who_nobody")
+        if names == [None]:
+            return self._say("who_unknown")
+        owner = self._owner_name()
+        people = []
+        for name in names:
+            if name == OWNER:
+                people.append(self._say("who_you_named", name=owner) if owner else self._say("who_you"))
+            elif name is None:
+                people.append(self._say("who_someone_unknown"))
+            else:
+                people.append(self._face_name(name))
+        joined = people[0] if len(people) == 1 else ", ".join(people[:-1]) + self._say("who_and") + people[-1]
+        return self._say("who_people", people=joined)
+
+    def _remember_face(self, message: str, record) -> ChatResult:
+        """Save a face embedding (never a photo), always after the user's yes."""
+        who = face_person(message)
+        store = self.vision.store
+        known_names = {name.casefold(): name for name in store.names()}
+        who = known_names.get(who.casefold(), who)
+        faces = self.vision.find_faces(self._capture("face_announce"))
+        if not faces:
+            return record(self._say("face_none"))
+        matched = [(face, store.identify(face.embedding)) for face in faces]
+        same = [face for face, name in matched if name == who]
+        unknown = [face for face, name in matched if name is None]
+        if same:
+            face = same[0]  # another sample of someone already saved makes recognition steadier
+        elif len(unknown) == 1:
+            face = unknown[0]
+        elif not unknown:
+            return record(self._say("face_is_known", who=self._face_name(matched[0][1]) if matched[0][1] != OWNER else self._say("who_you")))
+        else:
+            return record(self._say("face_too_many", who=self._say("who_you") if who == OWNER else self._face_name(who)))
+        if self.confirm is None:
+            return record(self._say("face_cant_ask"))
+        if who == OWNER:
+            agreed = self._ask("remember your face (only a face embedding is saved, never a photo)", "ask_face_me")
+        else:
+            agreed = self._ask(f"remember this face as {self._face_name(who)} (only a face embedding is saved, never a photo)",
+                               "ask_face_other", who=self._face_name(who))
+        if not agreed:
+            return record(self._say("face_declined"))
+        store.enroll(who, face.embedding)
+        return record(self._say("face_saved_me") if who == OWNER else self._say("face_saved_other", who=self._face_name(who)))
+
+    def _forget_face(self, message: str, record) -> ChatResult:
+        """Delete a saved face embedding, after the user's yes."""
+        who = face_person(message)
+        store = self.vision.store
+        saved = {name.casefold(): name for name in store.names()}.get(who.casefold())
+        whose = "your" if who == OWNER else self._face_name(who, possessive=True)
+        shown = self._say("who_you") if who == OWNER else self._face_name(who)
+        if saved is None:
+            return record(self._say("forget_face_none", whose=whose, who=shown), used_camera=False)
+        if not self._ask(f"forget {whose} face", "ask_forget_face", who=shown):
+            return record(self._say("forget_face_kept"), used_camera=False)
+        store.forget(saved)
+        return record(self._say("forget_face_done", whose=whose, who=shown), used_camera=False)
 
     def _call_memory_tool(self, name: str, message: str, intent: str):
         try:
@@ -734,13 +971,15 @@ class Brain:
         """Search on Seal's own initiative, under the web_search permission: ("ok", results), ("blocked", None) when the
         user turned it off or declined, or ("failed", None). A query that finds nothing is retried in simpler words,
         because search engines return nothing for a long, over-specific query."""
+        # A search Seal decides on itself runs without asking, like "search for ...", unless the user chose web_search = "ask".
+        approved = self.toolbox.explicitly("web_search") != ASK
         words = query.split()
         variants = list(dict.fromkeys(q for q in (query, " ".join(words[:3]), search_topic(message) if message else "") if q))
         results = []
         for variant in variants[:3]:
             for attempt in range(2):  # the search backend sometimes fails once and works on the next call
                 try:
-                    results = self._timed("web_search", lambda: self.toolbox.call("web_search", {"query": variant}))
+                    results = self._timed("web_search", lambda: self.toolbox.call("web_search", {"query": variant}, requested_by_user=approved))
                     break
                 except ToolNotAllowedError:
                     return "blocked", None
@@ -753,6 +992,17 @@ class Brain:
             if results:
                 break
         return "ok", results
+
+    def _check_numbers(self, answer: str, web_context: str, message: str, now) -> str:
+        """The answer without figures that are not in the search results: Seal says it couldn't find them, never estimates."""
+        clock = describe_now(now) if now is not None else ""
+        checked, outcome = answer_check.check_numbers(answer, web_context, message, clock)
+        if outcome == "ok":
+            return answer
+        logger.info("Dropped numbers that are not in the search results (%s).", outcome)
+        if outcome == "nothing":
+            return self._say("numbers_missing")
+        return f"{checked} {self._say('numbers_left_out')}"
 
     def _tools_available(self) -> bool:
         return self.tool_streamer is not None and self.tools_mode != "off"
@@ -869,6 +1119,8 @@ class Brain:
         if not _has_words(message):
             return ChatResult(NOT_CAUGHT_REPLY)  # only punctuation or symbols: nothing to answer, nothing to save
         intent = detect_intent(message)
+        if intent == "face_who" and _WHO_AM_I.search(message.lower()) and not (self.vision.enabled and self.vision.store.names()):
+            intent = "llm"  # no face to recognise: "who am I" is answered from what Seal knows about the user
         self._style = detect_reply_style(message) if not self.reply_language else (
             "devanagari" if self.reply_language.strip().lower() in {"hindi", "हिंदी", "हिन्दी"} else None)
         # Hindi and Hinglish messages (or every message, when a non-English reply language is fixed)
@@ -891,6 +1143,10 @@ class Brain:
             return ChatResult(tool_reply, intent)
         if intent == "web" and not self.web_search_enabled:
             return ChatResult(WEB_SEARCH_DISABLED_REPLY, intent)
+        if intent == "llm" and search_decision.is_game_move(message):
+            return ChatResult(self._say("chess_move"), intent)  # "pawn e5" (heard as "Bon E5"): nothing to look up or chat about
+        if intent == "llm" and self.spoken and search_decision.is_unclear_fragment(message):
+            return ChatResult(self._say("unclear_input"), intent)  # one stray word, most likely mis-heard: ask, don't guess
 
         try:
             history = self._timed("history_load", self.history_loader)
@@ -899,10 +1155,20 @@ class Brain:
             # Includes PersistenceError: stored history is unreadable, so it must not be overwritten.
             logger.error("Could not load conversation history; answering without it and not saving this exchange.", exc_info=True)
             history, history_available = [], False
+        reading_rest, self._reading_rest = self._reading_rest, ""
+        if reading_rest and (_READ_ON.match(message) or spoken.is_follow_up(message) or spoken.is_yes(message)):
+            self._reading_rest = reading_rest
+            return self._read_on(message, history, history_available)
+        if intent in VISION_INTENTS:
+            return self._vision_turn(intent, message, history, history_available, on_status)
         if intent in MEMORY_TOOLS:
+            memory_message = message
+            if intent == "remember" and self._last_seen and _REFERS_BACK.search(message.lower()) and len(message.split()) <= 6:
+                # "save this" / "remember this" right after Seal read a note: the note is what to remember.
+                memory_message = f"{message}: {self._last_seen}"
             self._turn = (history, history_available)
             try:
-                return self._call_memory_tool(MEMORY_TOOLS[intent], message, intent)
+                return self._call_memory_tool(MEMORY_TOOLS[intent], memory_message, intent)
             finally:
                 self._turn = ([], False)
         past_chats, found = None, []
@@ -1000,7 +1266,7 @@ class Brain:
 
         def build(web: str | None) -> list[dict]:
             built = build_prompt(relevant_memory, context, message, web, self.reply_language, noted, lessons, past_chats, now,
-                                 self.seal_gender, self.spoken, long_answer)
+                                 self.seal_gender, self.spoken, long_answer, self.vision.enabled)
             if asked_before:
                 # A small model copies its earlier answer word for word when it can see it; this keeps replies fresh.
                 built[0] = {**built[0], "content": built[0]["content"] + REPEATED_QUESTION_NOTE.format(times=asked_before + 1)}
@@ -1024,7 +1290,7 @@ class Brain:
 
         # A repeated question is answered first and shown after checking it is not the old answer again; an answer given
         # without searching is shown after checking it does not sound unsure (then it is searched and answered again).
-        holding = check_for_doubt or bool(asked_before)
+        holding = check_for_doubt or bool(asked_before) or web_context is not None  # a searched answer is checked first
 
         def new_output(hold: bool) -> _Output:
             held.clear()
@@ -1076,8 +1342,8 @@ class Brain:
                     web_context = self._last_web = build_web_context(results)
                     tools_used.append("web_search")
                     prompt = build(web_context)
-                    holding = False
-                    output = None if on_text is None else new_output(False)
+                    holding = True
+                    output = None if on_text is None else new_output(True)
                     stream_to = (lambda _piece: None) if asked_before and output is not None else output
                     reply = self._timed("llm_generate", generate_reply)
         except LLMError as error:
@@ -1091,7 +1357,14 @@ class Brain:
                 output(reply)
             output.finish()
             if holding:
-                show("".join(held))
+                shown = "".join(held)
+                if web_context is not None and intent in {"llm", "web"}:
+                    checked = self._check_numbers(shown, web_context, message, now)
+                    if checked != shown:
+                        shown = reply = checked
+                show(shown)
+        elif web_context is not None and intent in {"llm", "web"}:
+            reply = self._check_numbers(final_text(reply), web_context, message, now)
         reply = final_text(reply)
         outdated = None
         if intent == "llm" and web_context is None and may_need_current_information(message):
