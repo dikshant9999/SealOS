@@ -177,6 +177,7 @@ class SpokenTrimmer:
     def __init__(self, emit, style: str | None = None, long_answer: bool = False):
         self.emit, self.style, self.long_answer = emit, style, long_answer
         self.done = False
+        self.offered = False  # the answer ended with "Want the details?" (added here, or said by the model)
         self._full, self._sent = "", 0
 
     def feed(self, piece: str) -> None:
@@ -200,6 +201,7 @@ class SpokenTrimmer:
             offer = "" if (self.long_answer or is_offer(kept) or len(kept.split()) < OFFER_MIN_WORDS
                            or not worth_offering(kept)) else " " + offer_for(self.style)
             self.emit(tail.rstrip() + offer)
+            self.offered = bool(offer) or is_offer(kept)
             self._sent = cut
             return
         # Text up to its last non-space character is safe: a cut can only come after a sentence that has a next one started.
@@ -219,6 +221,7 @@ class SpokenTrimmer:
             if offer_at is not None:
                 end = len(self._full[:offer_at].rstrip())
         self._emit_up_to(end)
+        self.offered = self.offered or is_offer(self._full[:end])
 
 
 _MORE = re.compile(
@@ -250,12 +253,40 @@ def is_yes(message: str) -> bool:
     return bool(_YES.match(message.strip()))
 
 
-def wants_long_answer(message: str, previous_answer: str = "") -> bool:
+# What a yes to "Want the details?" can be made of: "yes, give me the details", "haan bataiye", "go on please", "yeah tell me more".
+# A word that is not here but sounds like "details" ("deals", "detail", "diesels") counts too, because speech recognition
+# mishears it; any other word ("search", "cats") means the message is something else.
+_AFFIRMATIVE = frozenset("yes yeah yep yup sure ok okay please haan han ha haa ji bilkul go ahead on do it tell give me us tell more "
+                         "continue and the about that this explain want like to hear know kindly bataiye batao bata aur vistar se "
+                         "detail details full everything sir seal also now then".split())
+_OPENERS = frozenset("yes yeah yep yup sure ok okay please haan han ha haa ji bilkul go tell give continue more and aur explain".split())
+_DETAIL_WORDS = ("details", "detail")
+
+
+def _sounds_like_details(word: str) -> bool:
+    from difflib import SequenceMatcher
+    return any(SequenceMatcher(None, word, target).ratio() >= 0.7 for target in _DETAIL_WORDS)
+
+
+def accepts_offer(message: str) -> bool:
+    """A short yes to an offer of more detail, even if speech recognition got a word wrong ("Yes, give me the deals")."""
+    text = message.strip()
+    if _YES.match(text) or _FOLLOW_UP.match(text):
+        return True
+    words = re.findall(r"[^\W\d_]+", text.lower())
+    if not words or len(words) > 8 or words[0] not in _OPENERS:
+        return False
+    if "?" in text or re.search(r"[ऀ-ॿ]", text) and not _YES.match(text):
+        return False
+    return all(word in _AFFIRMATIVE or _sounds_like_details(word) for word in words)
+
+
+def wants_long_answer(message: str, previous_answer: str = "", offered: bool = False) -> bool:
     """The user asked for more than a short answer: "tell me more", "in detail", a story, a recipe, a list, step by step,
-    or a yes to Seal's offer of details."""
+    or a yes to Seal's offer of details (``offered``: the last spoken answer ended with that offer)."""
     if _MORE.search(message):
         return True
-    return bool(previous_answer) and is_offer(previous_answer) and bool(_YES.match(message.strip()))
+    return (offered or bool(previous_answer) and is_offer(previous_answer)) and accepts_offer(message)
 
 
 
@@ -266,8 +297,13 @@ _FOLLOW_UP = re.compile(
     re.IGNORECASE)
 
 
-def is_follow_up(message: str, previous_answer: str = "") -> bool:
+def is_plain_follow_up(message: str) -> bool:
+    """"Tell me more", "go on": words the model understands as they are (unlike a yes with a misheard word)."""
+    return bool(_FOLLOW_UP.match(message.strip())) or bool(_YES.match(message.strip()))
+
+
+def is_follow_up(message: str, previous_answer: str = "", offered: bool = False) -> bool:
     """The message only asks for more of the last answer ("tell me more", "go on", or a yes to "Want the details?"), so it
     has no topic of its own: it continues the previous question."""
     text = message.strip()
-    return bool(_FOLLOW_UP.match(text)) or (bool(previous_answer) and is_offer(previous_answer) and bool(_YES.match(text)))
+    return bool(_FOLLOW_UP.match(text)) or ((offered or bool(previous_answer) and is_offer(previous_answer)) and accepts_offer(text))

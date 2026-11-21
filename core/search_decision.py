@@ -9,14 +9,16 @@ back to the regex in core/router.py. A second net catches replies that sound uns
 import logging
 import re
 
-from core.router import asks_about_user, detect_intent
+from core.assistant_requests import site_of
+from core.router import asks_about_user, detect_intent, search_topic
+from core.text_match import stem
 
 logger = logging.getLogger(__name__)
 
 MAX_DECISION_TOKENS = 40
 
 DECISION_PROMPT = """You decide whether answering the user's message needs a web search. Reply with exactly one line and nothing else:
-SEARCH: <a clean search query in English, 2 to 5 words: the key names plus the one thing asked about (plot, winner, price...)>
+SEARCH: <a clean search query: only the words the user said (fix an obvious speech-recognition slip in a name), 2 to 6 words. Never add words they did not say, such as "release date", "plot" or "review". Add the year only when they ask about the latest or newest of something.>
 or
 NO
 
@@ -32,8 +34,8 @@ The previous exchange, if there is one, is shown so you can resolve follow-ups s
 come out": write the query with the real names from it.
 
 Examples:
-Tell me about Avengers Doomsday. -> SEARCH: Avengers Doomsday plot
-Who won the last IPL? -> SEARCH: IPL latest winner
+Tell me about Avengers Doomsday. -> SEARCH: Avengers Doomsday
+Who won the latest IPL? -> SEARCH: IPL winner {year}
 Who is the prime minister of the UK? -> SEARCH: UK prime minister now
 What is the distance between Earth and Moon? -> NO
 Tell me about black holes. -> NO
@@ -128,6 +130,24 @@ def worth_deciding(message: str) -> bool:
     return detect_intent(text) == "llm"
 
 
+_LATEST = re.compile(r"\b(?:latest|newest|current|recent|new|last|upcoming)\b", re.IGNORECASE)
+
+
+def faithful_query(query: str, message: str) -> str:
+    """The search query without words the user didn't say. The model likes to add "release date" or "plot"; only a year may be
+    added, and only for a "latest" question. A named website becomes site:domain. Nothing left: the message's own topic."""
+    if site_of(message):
+        return search_topic(message) or query
+    said = {stem(word.lower()) for word in re.findall(r"[^\W_]+", message)}
+    latest = bool(_LATEST.search(message))
+    kept = []
+    for token in query.split():
+        bare = re.sub(r"^\W+|\W+$", "", token)
+        if bare and (stem(bare.lower()) in said or (latest and re.fullmatch(r"20\d\d", bare))):
+            kept.append(token)
+    return " ".join(kept) if kept else (search_topic(message) or message.strip())
+
+
 def parse_decision(raw: str) -> str | None | bool:
     """``SEARCH: query`` -> the query; ``NO`` -> None; anything else -> False (no usable decision)."""
     text = _THINK.sub("", raw or "").strip()
@@ -150,7 +170,8 @@ def decide(generator, message: str, today: str, context: str = "", force: bool =
     """Ask the model. ``generator(messages)`` returns its text. Returns the search query, None for "no search needed",
     or False when the call failed or the answer was not one of the two forms (the caller then uses its fallback).
     ``context`` is the previous exchange; ``force`` demands a query (used when a reply sounded unsure)."""
-    system = DECISION_PROMPT.format(today=today) + (FORCE_NOTE if force else "")
+    year = (re.search(r"\b(20\d\d)\b", today) or re.match(r"(.*)", "2026")).group(1)
+    system = DECISION_PROMPT.format(today=today, year=year) + (FORCE_NOTE if force else "")
     user = f"{context}\n\nMessage: {message}" if context else message
     prompt = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     try:

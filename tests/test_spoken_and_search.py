@@ -398,7 +398,7 @@ def test_a_search_decision_searches_and_answers_from_the_results():
 
     brain = make_brain("Doctor Doom returns in December 2026.", decider=decider, searcher=searcher, prompts=prompts)
     result = brain.respond("Tell me about Avengers Doomsday.", on_text=lambda _: None)
-    assert queries == ["Avengers Doomsday plot"] and result.used_web
+    assert queries == ["Avengers Doomsday"] and result.used_web
     assert "Doctor Doom returns in December 2026." in prompts[-1][-2]["content"]
     assert "do not fill the gap from memory" in prompts[-1][-2]["content"]
     assert result.notes()[0] == "(Used: web search.)" and "web search" in result.display_text()
@@ -474,7 +474,7 @@ def test_the_net_uses_the_decider_to_word_the_query():
     replies = iter(["I'm not sure.", "Out in December 2026."])
     brain = make_brain(lambda p: next(replies), decider=decider, searcher=lambda q: queries.append(q) or RESULTS)
     brain.respond("When does Avengers Doomsday come out?")
-    assert forced == [False, True] and queries == ["Avengers Doomsday release"]
+    assert forced == [False, True] and queries == ["Avengers Doomsday"]  # "release" was not said, so it is not searched
 
 
 @pytest.mark.parametrize("failure", [WebSearchError("no internet"), ConnectionError("offline"), TimeoutError()])
@@ -510,7 +510,7 @@ def test_a_longer_query_that_finds_nothing_is_retried_in_simpler_words():
     queries = []
     searcher = lambda q: queries.append(q) or ([] if len(q.split()) > 3 else RESULTS)
     brain = make_brain("Out in December.", decider=lambda *a, **k: "Avengers Doomsday movie plot cast", searcher=searcher)
-    assert brain.respond("Tell me about Avengers Doomsday.").used_web
+    assert brain.respond("Tell me about Avengers Doomsday movie plot cast.").used_web
     assert queries == ["Avengers Doomsday movie plot cast", "Avengers Doomsday movie"]
 
 
@@ -539,7 +539,7 @@ def test_the_ask_permission_is_respected_and_asked_for_the_query(monkeypatch):
     brain = make_brain("Out in December.", decider=lambda *a, **k: "Avengers Doomsday plot",
                        confirm=lambda tool, arguments: asked.append((tool.name, arguments)) or True)
     brain.respond("Tell me about Avengers Doomsday.")
-    assert asked == [("web_search", {"query": "Avengers Doomsday plot"})]
+    assert asked == [("web_search", {"query": "Avengers Doomsday"})]
 
 
 def test_the_search_is_in_the_audit_log(caplog):
@@ -554,7 +554,7 @@ def test_a_search_seal_decides_on_itself_runs_without_asking():
     brain = make_brain("Out in December.", decider=lambda *a, **k: "Avengers Doomsday plot", searcher=lambda q: searched.append(q) or RESULTS,
                        confirm=lambda tool, arguments: asked.append(tool.name) or False)
     brain.respond("Tell me about Avengers Doomsday.")
-    assert searched == ["Avengers Doomsday plot"] and asked == []
+    assert searched == ["Avengers Doomsday"] and asked == []
 
 
 def test_a_search_after_an_unsure_answer_runs_without_asking_too():
@@ -627,10 +627,10 @@ def test_these_bring_a_topic_of_their_own(message):
 def test_tell_me_more_reuses_the_web_results_of_the_last_answer_without_searching_again():
     queries, prompts = [], []
     brain = make_brain("Doctor Doom returns.", decider=lambda *a, **k: "Avengers Doomsday plot",
-                       searcher=lambda q: queries.append(q) or RESULTS, prompts=prompts)
+                       searcher=lambda q: queries.append(q) or RESULTS, prompts=prompts)  # "plot" was not said: dropped
     brain.respond("Tell me about Avengers Doomsday.")
     follow_up = brain.respond("Tell me more.")
-    assert queries == ["Avengers Doomsday plot"] and "Doctor Doom returns in December 2026." in prompts[-1][-2]["content"]
+    assert queries == ["Avengers Doomsday"] and "Doctor Doom returns in December 2026." in prompts[-1][-2]["content"]
     assert follow_up.used_web and follow_up.notes()[0] == "(Used: web search.)"
 
 
@@ -665,7 +665,7 @@ def test_a_search_that_keeps_failing_is_given_up_after_two_tries_not_reworded():
         raise WebSearchError("no internet")
 
     brain = make_brain("Invented.", decider=lambda *a, **k: "Avengers Doomsday movie plot cast", searcher=offline)
-    assert brain.respond("Tell me about Avengers Doomsday.").text == NO_ONLINE_REPLY
+    assert brain.respond("Tell me about Avengers Doomsday movie plot cast.").text == NO_ONLINE_REPLY
     assert calls == ["Avengers Doomsday movie plot cast"] * 2
 
 

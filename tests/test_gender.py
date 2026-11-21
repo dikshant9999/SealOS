@@ -136,7 +136,8 @@ def test_gendered_phrases_differ_and_the_rest_do_not():
                 # Vision (Phase 6)
                 "look_announce", "read_announce", "photo_announce", "camera_off_done", "camera_is_off", "camera_disabled",
                 "camera_failed", "ask_face_me", "face_saved_me", "face_saved_other", "face_cant_ask", "face_is_known",
-                "who_unknown", "who_am_i_face", "who_am_i_unknown", "numbers_missing", "chess_move", "read_blurry"}
+                "who_unknown", "who_am_i_face", "who_am_i_unknown", "numbers_missing", "chess_move", "read_blurry", "call_me_done", "call_me_kept",
+                    "copy_failed", "call_me_cant_ask", "phone_unsupported", "messaging_unsupported"}
     for key in PHRASES:
         for style in ("hinglish", "devanagari"):
             male, female = (say(key, style, gender=g, **SAMPLE_VALUES) for g in ("male", "female"))

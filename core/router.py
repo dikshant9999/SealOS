@@ -2,7 +2,9 @@
 
 import re
 
+from core.assistant_requests import call_me_name, is_copy_request, site_query, unsupported_action
 from core.chat_search import is_chat_search
+from core.number_words import words_to_digits
 
 # Web search is used only when the user explicitly asks for it, so personal messages stay local.
 _SEARCH_COMMAND = re.compile(
@@ -52,7 +54,9 @@ def search_topic(message: str) -> str:
     if found:
         after = re.sub(rf"^(?:[\s,:;.!?-]+|\b{_CONNECTOR}\b)+", "", after, flags=re.IGNORECASE)
         after = re.sub(rf"(?:^|[\s,])\b{_CONNECTOR}\b[\s,.!?]*$", "", after, flags=re.IGNORECASE)
-    return _tidy_query(re.sub(rf"\b{_CHATTER}\b[,.!?]*", " ", after, flags=re.IGNORECASE))
+    topic = _tidy_query(re.sub(rf"\b{_CHATTER}\b[,.!?]*", " ", after, flags=re.IGNORECASE))
+    # A named website is searched as that site ("site:izonejobs.com python jobs"), not as loose words.
+    return site_query(message, topic or message) or topic
 
 
 # Memories are saved only when the user explicitly asks, e.g. "remember that my favourite game is chess".
@@ -209,6 +213,7 @@ _VERB_FORMS = [
 def math_expression(message: str) -> str | None:
     """Turn everyday arithmetic phrasing ("what's 5 plus 3", "15% of 80") into an expression, or None."""
     text = message.lower().strip().rstrip("?.! ")
+    text = words_to_digits(text)  # "a million plus one" -> "1000000 plus 1"
     text = _MATH_PREFIX.sub("", text, count=1).replace(",", "").strip()
     for pattern, template in _VERB_FORMS:
         match = pattern.fullmatch(text)
@@ -456,6 +461,12 @@ def detect_intent(message: str) -> str:
         return "exit"
     if command := vision_command(message):
         return command
+    if is_copy_request(message):
+        return "copy"
+    if call_me_name(message):
+        return "call_me"
+    if action := unsupported_action(message):
+        return f"{action}_unsupported"
     if _ARITHMETIC.fullmatch(text) or math_expression(text):
         return "calculator"
     if _ALARM.search(text):

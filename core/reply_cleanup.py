@@ -30,7 +30,9 @@ _BOLD = re.compile(r"\*\*(?=\S)|(?<=\S)\*\*")
 _ITALIC = re.compile(r"(?<![\s\d*])\*(?![\d*])|(?<![\d*])\*(?=[^\s\d*])")
 # Emojis cannot be spoken; feelings belong in the words.
 _EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]+")
-_HELD_TAIL = re.compile(r"(?:[.!?][\"')\]]*|\*{0,2}\$|\*{1,2})?$")
+_HELD_TAIL = re.compile(r"(?:[.!?][\"')\]]*|\*{0,2}\$|\*{1,2}|`{1,3}[\w+-]*)?$")
+# A Markdown code block cannot be spoken: in spoken mode the ``` lines (and inline backticks) are dropped, the text stays.
+_CODE_FENCE = re.compile(r"`{3,}[\w+-]*[ \t]*\n?|`")
 # What the next piece may still change: a dash (and the space before it), or the opener of "I'm JARVIS" /
 # "Seal, your personal AI assistant" before the rest of the phrase has arrived.
 _PHRASE_TAIL = re.compile(r"(?:(?:\b(?:i'm|i am|im|this is|my name is|call me|i go by|seal|your)\b|\s*[—–])[^\n]{0,60})?$",
@@ -107,7 +109,8 @@ def _is_sign_off(sentence: str) -> bool:
 
 
 class ReplyCleaner:
-    def __init__(self, message: str):
+    def __init__(self, message: str, spoken: bool = False):
+        self.spoken = spoken  # voice mode: no Markdown code blocks reach the screen or the speaker
         self.strip_dollars = not _CURRENCY_WORDS.search(message)
         self.respectful = detect_reply_style(message) is not None  # Hindi or Hinglish: "aap", never "tum"
         self._pending = ""  # text not yet passed on
@@ -120,6 +123,8 @@ class ReplyCleaner:
         # The last character already passed on is put in front, so markup or a number range split over two pieces is seen.
         text = _NUMBER_RANGE.sub(" to ", _ITALIC.sub("", _BOLD.sub("", self._last + text)))[1:]
         text = _tidy(_EMOJI.sub("", text))
+        if self.spoken:
+            text = _CODE_FENCE.sub("", text)
         if self.strip_dollars:
             text = _DOLLAR_BEFORE_NUMBER.sub("", text)
         if self.respectful:
@@ -166,6 +171,6 @@ class ReplyCleaner:
         return self._out(held + rest)
 
 
-def clean_reply(reply: str, message: str) -> str:
-    cleaner = ReplyCleaner(message)
+def clean_reply(reply: str, message: str, spoken: bool = False) -> str:
+    cleaner = ReplyCleaner(message, spoken)
     return (cleaner.feed(reply) + cleaner.finish()).strip()

@@ -13,6 +13,7 @@ from commands.time_tools import SystemClock, TimerManager, Stopwatch, parse_dura
 from commands.web_search import WebSearchError, web_search
 from core import chat_search
 from core import answer_check
+from core.assistant_requests import asked_place, call_me_name, is_local_place, names_only_a_site
 from core.config import ConfigurationError, load_settings
 from core.context_selector import select_context
 from core import memory_commands, search_decision, spoken
@@ -44,6 +45,11 @@ OUTDATED_NOTE_NO_WEB = "This may have changed since my training, and web search 
 WEB_SEARCH_FAILED_REPLY = "I couldn't retrieve web results for that right now."
 NOTHING_TO_REMEMBER_REPLY = say("nothing_to_remember")
 NO_ONLINE_REPLY = "I couldn't check that online just now, so what I know may be out of date."
+MORE_DETAIL_NOTE = ("\n\nThe user wants more detail than your last answer. Do not repeat it: add new, concrete points (steps, "
+                    "examples, reasons) in about 80 words, and do not offer details again at the end.")
+ACCEPTED_OFFER_MESSAGE = "Yes, please give me the details of your last answer."
+SITE_ONLY_NOTE = ("\n\nThe user named a website and nothing else to look for. Say in one or two sentences what the site is about, "
+                  "from the search results only (they were searched with the site: operator).")
 NOT_SEARCHED_REPLY = "I haven't checked that online, so I can't be sure about it."
 NOT_FOUND_ONLINE_REPLY = "I couldn't find reliable web results for that right now."
 WEB_SEARCH_DISABLED_REPLY = "Web search is turned off (SEALOS_WEB_SEARCH=off), so I can't look that up."
@@ -57,6 +63,7 @@ MEMORY_TOOLS = {
     "remember": "remember", "memory_correct": "correct_memory", "memory_list": "list_memories", "memory_explain": "explain_memory",
     "memory_forget": "forget_memory", "memory_forget_all": "forget_all_memories", "memory_review": "review_noticed",
     "memory_saved_check": "check_saved", "lessons_list": "list_lessons", "lesson_forget": "forget_lesson",
+    "call_me": "address_name",
 }
 # Camera requests run as one tool, "camera", on the registry: only on the user's command (never offered to the model), it
 # can be turned off in tool_permissions, and every use goes in the audit log. Router intent -> the tool's action.
@@ -103,6 +110,14 @@ def _without_repeats(context: list[dict], message: str) -> tuple[list[dict], int
     return kept, repeats, earlier
 
 
+def _nothing_found(query: str) -> str:
+    """The reply when a search finds nothing. For "site:example.com ..." it says the site itself had no results."""
+    found = re.match(r"site:(\S+)", query)
+    if found:
+        return f"I couldn't find anything from {found.group(1)} in my search. It may not be listed by the search engine."
+    return "I couldn't find reliable web results for that right now."
+
+
 def _reading_parts(text: str, limit: int) -> tuple[str, str]:
     """(the part to read now, the rest): whole lines up to about ``limit`` words; a longer first line is cut after a
     sentence, or at the limit if it has no sentence end."""
@@ -130,6 +145,14 @@ def _repeats_answer(reply: str, earlier: list[str]) -> bool:
     """Seal's new reply is, apart from case and punctuation, one it already gave to this question."""
     words = _plain_words(reply)
     return bool(words) and any(_plain_words(old) == words for old in earlier)
+
+
+def _restates(reply: str, earlier: str) -> bool:
+    """The reply says the earlier answer again (a follow-up that adds nothing): most of its words are the earlier answer's."""
+    from difflib import SequenceMatcher
+    old = [word for word in _plain_words(earlier) if word not in {"want", "the", "details"}]
+    new = _plain_words(reply)
+    return len(old) >= 8 and bool(new) and SequenceMatcher(None, old, new, autojunk=False).ratio() >= 0.6
 
 
 def _earlier_topic(history: list[dict]) -> str:
@@ -216,7 +239,7 @@ class _Output:
     """
 
     def __init__(self, message: str, sink, trim: bool, style: str | None, long_answer: bool = False):
-        self.cleaner = ReplyCleaner(message)
+        self.cleaner = ReplyCleaner(message, trim)
         self.sink = sink
         self.trimmer = spoken.SpokenTrimmer(sink, style, long_answer) if trim else None
 
@@ -285,7 +308,7 @@ class Brain:
                  memory_replacer=replace_memory, suggester=suggest_memories, suggestion_adder=add_suggestions,
                  suggestions_loader=load_suggestions, suggestions_saver=save_suggestions, notice: bool | None = None,
                  lesson_extractor=extract_lesson, lessons_loader=load_lessons, lesson_adder=add_lesson, lesson_forgetter=forget_lessons,
-                 archive_loader=load_history_archive, search_decider=None, vision=None, sleep=time.sleep):
+                 archive_loader=load_history_archive, search_decider=None, vision=None, sleep=time.sleep, clipboard=None):
         self.generator = generator
         # Streaming uses the real Ollama stream only with the real generator; injected generators are
         # replayed as a single piece so tests and alternative backends behave the same way.
@@ -335,14 +358,22 @@ class Brain:
         self._register_memory_tools()
         # Vision (Phase 6): the camera, the vision model and saved faces. Nothing is opened until a request needs it.
         self.vision = vision if vision is not None else Vision(settings)
+        from commands.clipboard import copy_text
+        self.clipboard = clipboard if clipboard is not None else copy_text
         self.announce = None  # voice mode speaks the short line said before the camera opens; otherwise it is a status note
         self.look_delay = 2.0  # seconds between that line and the capture, to hold the thing up
         self.read_delay = 4.0  # a note takes longer to pick up and hold steady than a face or an object
         self.sleep = sleep
         self._last_seen = None  # the last note Seal read, for "save this" / "summarise it"
+        self._offered = False  # the last spoken answer ended with an offer of details ("Want the details?")
         self._reading_rest = ""  # the rest of a long note, read on after "go on"
         self._camera_turn = ([], False, None)  # history, whether it can be saved, and on_status while the camera tool runs
         self._register_camera_tool()
+        self._read_text = ""
+        self._copyable = ""  # the last thing Seal read or said, for "copy it"
+        self.toolbox.register(Tool("copy", "Copy the last thing Seal read or said to the clipboard.", self._copy_to_clipboard,
+                                   offered_to_model=False, risk="change", action=lambda _arguments: "copy that to the clipboard",
+                                   label="clipboard"))
         try:
             self.toolbox.set_policies(settings.tool_permissions)
         except UnknownToolError as error:
@@ -393,6 +424,8 @@ class Brain:
              lambda arguments: self._save_lesson(arguments["message"]), "change", "learn from your correction"),
             ("notice_memories", "Notice facts worth remembering in a message and add them to the list to ask about.",
              lambda arguments: self._notice_now(arguments["message"]), "change", "notice things worth remembering"),
+            ("address_name", "Save what the user wants to be called (asks first).",
+             lambda arguments: self._call_me(arguments["message"], *self._turn), "change", "change what I call you"),
             ("search_chats", "Search old conversations for a topic.", lambda arguments: self._search_chats(arguments["message"]),
              "read", "search our old chats"),
         ]
@@ -473,7 +506,10 @@ class Brain:
                 answer = clean_reply(self.vision.describe(frame, message, self._style), message)
                 return record(spoken.shorten(answer, self._style) if self.spoken else answer)
             if action == "read":
-                return record(self._read(self._capture("read_announce", self.read_delay)))
+                result = record(self._read(self._capture("read_announce", self.read_delay)))
+                if self._read_text:
+                    self._copyable = self._read_text  # "copy it" copies the note itself, not "It says:"
+                return result
             if action == "photo":
                 from vision.camera import save_photo
                 path = save_photo(self._capture("photo_announce"), self.vision.settings.user_dir / "photos")
@@ -499,6 +535,7 @@ class Brain:
                     f" (looks {problem})" if problem else "")
         text = self.vision.transcribe(frame)
         self._reading_rest = ""
+        self._read_text = text
         if not text:
             logger.warning("The vision model found no writing in the frame (%s).", problem or "frame looks fine")
             return self._say({"dark": "read_dark", "blurry": "read_blurry"}.get(problem, "read_nothing"))
@@ -596,18 +633,84 @@ class Brain:
         store.forget(saved)
         return record(self._say("forget_face_done", whose=whose, who=shown), used_camera=False)
 
+    def _address_name(self) -> str | None:
+        """What the user asked to be called ("sir"), from memory."""
+        try:
+            values = _flat(value for _category, value in saved_values(self.memory_loader(), "address_as"))
+        except OSError:
+            return None
+        return str(values[0]) if values else None
+
+    def _call_me(self, message: str, history: list[dict], history_available: bool) -> ChatResult:
+        """"Call me sir": saved as a memory after the user's yes, and used in replies from then on."""
+        name = call_me_name(message) or ""
+        intent = "call_me"
+        if self.confirm is None:
+            return self._record_exchange(message, self._say("call_me_cant_ask"), history, history_available, intent=intent)
+        if not self._ask(f"call you {name} from now on", "ask_call_me", name=name):
+            return self._record_exchange(message, self._say("call_me_kept"), history, history_available, intent=intent)
+        try:
+            if self._address_name() is not None:
+                self.memory_replacer("profile", "address_as", name, source_message=message)
+            else:
+                self.memory_saver({"memories": [{"category": "profile", "key": "address_as", "value": name}]}, source_message=message)
+        except OSError:
+            logger.error("Could not save what to call the user.", exc_info=True)
+            return ChatResult(self._say("save_failed"), intent, error="MemorySaveError")
+        return self._record_exchange(message, self._say("call_me_done", name=name), history, history_available, intent=intent,
+                                     remembered=(("profile", "address_as", name),))
+
     def _call_memory_tool(self, name: str, message: str, intent: str):
         try:
             return self.toolbox.call(name, {"message": message}, requested_by_user=True)
         except (ToolInputError, ToolNotAllowedError) as error:
             return ChatResult(error.user_message, intent)
 
+    def _copy_to_clipboard(self, _arguments: dict) -> str:
+        from commands.clipboard import ClipboardError
+        text = re.sub(r"```[\w+-]*[ \t]*\n?|`", "", self._copyable).strip()
+        if not text:
+            return self._say("nothing_to_copy")
+        try:
+            self.clipboard(text)
+        except ClipboardError:
+            logger.warning("Could not copy to the clipboard.", exc_info=True)
+            return self._say("copy_failed")
+        return self._say("copied")
+
+    def _local_places(self) -> tuple[str, ...]:
+        try:
+            memory = self.memory_loader()
+            return tuple(str(value) for key in ("city", "location", "country", "hometown", "place", "home_city")
+                         for _category, value in saved_values(memory, key))
+        except Exception:
+            return ()
+
+    def _world_time(self, message: str) -> str:
+        """"What's the time in India" when India is where the user is: just the time, with no excuse."""
+        place = asked_place(message)
+        now = self.toolbox.call("current_time", requested_by_user=True)
+        try:
+            zone_name = self.clock.now().tzname()
+        except Exception:
+            zone_name = None
+        if place and is_local_place(place, getattr(self.clock, "timezone_name", None), zone_name, self._local_places()):
+            return now
+        return f"I can only tell the time where I am. {now}"
+
     def _run_tool(self, intent: str, message: str) -> str | None:
         """Answer a request the router recognised without the model, through the tool registry."""
+        if intent in {"phone_call_unsupported", "messaging_unsupported"}:  # planned for the automation phase: one sentence, no offers
+            return self._say("phone_unsupported" if intent == "phone_call_unsupported" else "messaging_unsupported")
+        if intent == "copy":
+            try:
+                return self.toolbox.call("copy", requested_by_user=True)
+            except ToolNotAllowedError as error:
+                return error.user_message
         if intent == "alarm_unsupported":
             return "I can't set alarms or reminders for a specific time yet. I can run a countdown timer, like: set a timer for 10 minutes."
         if intent == "world_time_unsupported":
-            return f"I can only tell the time where I am. {self.toolbox.call('current_time', requested_by_user=True)}"
+            return self._world_time(message)
         if intent not in INTENT_TOOLS:
             return None
         name, arguments = INTENT_TOOLS[intent]
@@ -896,6 +999,7 @@ class Brain:
         return chat_search.search(entries, topic, start, end, now.tzinfo)
 
     def _record_exchange(self, message: str, reply: str, history: list[dict], history_available: bool, **details) -> ChatResult:
+        self._copyable = reply
         if not history_available:
             return ChatResult(reply, history_save_failed=True, **details)
         try:
@@ -947,7 +1051,7 @@ class Brain:
         today = describe_now(now) if now is not None else datetime.now().strftime("%A %d %B %Y")
         context = f"Previous question: {asked[:200]}\nPrevious answer: {answered[:300]}" if asked and answered else ""
         found = self.search_decider(message, today, context, True) if self.search_decider is not None else False
-        return found or search_topic(message) or message
+        return search_decision.faithful_query(found, message) if found else (search_topic(message) or message)
 
     def _search_plan(self, message: str, history: list[dict], today: str) -> tuple[str | None, bool, bool]:
         """(query to search for or None, whether the answer should still be checked for doubt, whether the model itself
@@ -961,6 +1065,8 @@ class Brain:
         answered = next((entry["content"] for entry in reversed(history) if entry.get("role") == "assistant"), "")
         context = f"Previous question: {asked[:200]}\nPrevious answer: {answered[:300]}" if asked and answered else ""
         decided = self.search_decider(message, today, context) if self.search_decider is not None else False
+        if decided:
+            decided = search_decision.faithful_query(decided, message)
         if not decided and may_need_current_information(message):
             # No usable answer from the model, or it was sure of something the rules know changes with time (who holds an
             # office, "latest", a price): search. The model's NO is trusted only for knowledge that stays the same.
@@ -973,6 +1079,11 @@ class Brain:
         because search engines return nothing for a long, over-specific query."""
         # A search Seal decides on itself runs without asking, like "search for ...", unless the user chose web_search = "ask".
         approved = self.toolbox.explicitly("web_search") != ASK
+        if not approved:
+            # web_search = "ask": one question for the whole search, not one per rewording or retry.
+            if self.confirm is None or not self.confirm(self.toolbox._tools["web_search"], {"query": query}):
+                return "blocked", None
+            approved = True
         words = query.split()
         variants = list(dict.fromkeys(q for q in (query, " ".join(words[:3]), search_topic(message) if message else "") if q))
         results = []
@@ -1118,6 +1229,7 @@ class Brain:
             return ChatResult("Please type a message.")
         if not _has_words(message):
             return ChatResult(NOT_CAUGHT_REPLY)  # only punctuation or symbols: nothing to answer, nothing to save
+        offered_before, self._offered = self._offered, False  # was Seal's last answer an offer of details?
         intent = detect_intent(message)
         if intent == "face_who" and _WHO_AM_I.search(message.lower()) and not (self.vision.enabled and self.vision.store.names()):
             intent = "llm"  # no face to recognise: "who am I" is answered from what Seal knows about the user
@@ -1207,7 +1319,7 @@ class Brain:
         # Seal searches whenever it cannot be sure it knows (see _search_plan), and checks an answer it gave without searching.
         auto_query, check_for_doubt, searched_by_seal, model_asked_to_search = None, False, False, False
         # "Tell me more" has no topic of its own: it goes on from the last answer, with the same web results if it had any.
-        follow_up = intent == "llm" and spoken.is_follow_up(message, previous_answer)
+        follow_up = intent == "llm" and spoken.is_follow_up(message, previous_answer, offered_before)
         if follow_up:
             check_for_doubt = self._web_search_allowed() and self._last_web is None
         elif intent == "llm" and not is_answer_correction(message):
@@ -1226,14 +1338,15 @@ class Brain:
             except ToolNotAllowedError as error:
                 return ChatResult(error.user_message, intent)
             if not results:
-                return ChatResult("I couldn't find reliable web results for that right now.", intent, used_web=True)
+                return ChatResult(_nothing_found(query), intent, used_web=True)
             web_context = build_web_context(results)
         elif auto_query:
             status, results = self._auto_search(auto_query, message)
             if status == "failed":
                 return ChatResult(NO_ONLINE_REPLY, intent, error="WebSearchError")
             if status == "ok" and not results:
-                return ChatResult(NOT_FOUND_ONLINE_REPLY, intent, used_web=True)
+                return ChatResult(_nothing_found(auto_query) if auto_query.startswith("site:") else NOT_FOUND_ONLINE_REPLY, intent,
+                                  used_web=True)
             if status == "blocked" and model_asked_to_search:
                 # Seal cannot be sure it knows this and may not search: it says so instead of guessing.
                 return ChatResult(NOT_SEARCHED_REPLY, intent)
@@ -1261,12 +1374,19 @@ class Brain:
             # Earlier answers to searches can be wrong (a made-up date); the excerpts are the truth, so hide them.
             context = _without_searches(context)
         # Voice mode: short answers, unless the user asks for more ("tell me more", "in detail", a yes to "Want the details?").
-        long_answer = self.spoken and spoken.wants_long_answer(message, previous_answer)
+        long_answer = self.spoken and spoken.wants_long_answer(message, previous_answer, offered_before)
         trim = self.spoken  # short answers are cut to two sentences, long ones to about 120 words
 
+        # A yes to "Want the details?" may be misheard ("give me the deals"): the model is told what it meant.
+        prompt_message = (ACCEPTED_OFFER_MESSAGE if follow_up and offered_before and not spoken.is_plain_follow_up(message) else message)
+
         def build(web: str | None) -> list[dict]:
-            built = build_prompt(relevant_memory, context, message, web, self.reply_language, noted, lessons, past_chats, now,
-                                 self.seal_gender, self.spoken, long_answer, self.vision.enabled)
+            built = build_prompt(relevant_memory, context, prompt_message, web, self.reply_language, noted, lessons, past_chats, now,
+                                 self.seal_gender, self.spoken, long_answer, self.vision.enabled, self._address_name())
+            if follow_up:
+                built[0] = {**built[0], "content": built[0]["content"] + MORE_DETAIL_NOTE}
+            if web and names_only_a_site(message):
+                built[0] = {**built[0], "content": built[0]["content"] + SITE_ONLY_NOTE}
             if asked_before:
                 # A small model copies its earlier answer word for word when it can see it; this keeps replies fresh.
                 built[0] = {**built[0], "content": built[0]["content"] + REPEATED_QUESTION_NOTE.format(times=asked_before + 1)}
@@ -1290,7 +1410,9 @@ class Brain:
 
         # A repeated question is answered first and shown after checking it is not the old answer again; an answer given
         # without searching is shown after checking it does not sound unsure (then it is searched and answered again).
-        holding = check_for_doubt or bool(asked_before) or web_context is not None  # a searched answer is checked first
+        # A repeated question, or "tell me more" (a small model likes to say its last answer again), is checked before it is shown.
+        check_repeat = bool(asked_before) or (follow_up and bool(previous_answer))
+        holding = check_for_doubt or check_repeat or web_context is not None  # a searched answer is checked first
 
         def new_output(hold: bool) -> _Output:
             held.clear()
@@ -1298,7 +1420,7 @@ class Brain:
 
         output = None if on_text is None else new_output(holding)
         stream_to = output
-        if asked_before and output is not None:
+        if check_repeat and output is not None:
             stream_to = lambda _piece: None
         planned = self._plan_first(intent, message)
         if planned:
@@ -1322,10 +1444,12 @@ class Brain:
             generate_reply = lambda: self._generate(prompt, think, stream_to)
         try:
             reply = self._timed("llm_generate", generate_reply)
-            if asked_before and _repeats_answer(final_text(reply), earlier_answers):
+            repeated = ((asked_before and _repeats_answer(final_text(reply), earlier_answers))
+                        or (follow_up and _restates(final_text(reply), previous_answer)))
+            if repeated:
                 # Same words as before: show the model its earlier answers and make it say something else.
-                logger.info("Model repeated an earlier answer to a repeated question; asking again.")
-                shown = "\n".join(f"- {answer[:400]}" for answer in earlier_answers[-3:])
+                logger.info("Model repeated an earlier answer; asking again.")
+                shown = "\n".join(f"- {answer[:400]}" for answer in (earlier_answers[-3:] if asked_before else [previous_answer]))
                 prompt[0] = {**prompt[0], "content": prompt[0]["content"] + REPEAT_RETRY_NOTE.format(answers=shown)}
                 reply = self._timed("llm_generate", generate_reply)
             if check_for_doubt and search_decision.sounds_unsure(final_text(reply)):
@@ -1344,7 +1468,7 @@ class Brain:
                     prompt = build(web_context)
                     holding = True
                     output = None if on_text is None else new_output(True)
-                    stream_to = (lambda _piece: None) if asked_before and output is not None else output
+                    stream_to = (lambda _piece: None) if check_repeat and output is not None else output
                     reply = self._timed("llm_generate", generate_reply)
         except LLMError as error:
             # The failure reply is not a real assistant turn, so this exchange is not added to history.
@@ -1353,9 +1477,10 @@ class Brain:
                               streamed=False, used_thinking=think, tools_used=tuple(tools_used),
                               tool_labels=self._tool_labels(tools_used), used_planning=planned)
         if output is not None:
-            if asked_before:
+            if check_repeat:
                 output(reply)
             output.finish()
+            self._offered = bool(output.trimmer is not None and output.trimmer.offered)
             if holding:
                 shown = "".join(held)
                 if web_context is not None and intent in {"llm", "web"}:
