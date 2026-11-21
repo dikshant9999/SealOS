@@ -314,8 +314,27 @@ def _is_no_results(error: Exception) -> bool:
     return "no results" in str(error).lower()
 
 
+# ddgs reports an engine that blocked or rate-limited it as "No results found.", and its default mix of engines often
+# comes back empty while a single engine still answers. So an empty search is checked with these before it is believed.
+FALLBACK_ENGINES = ("yahoo", "duckduckgo", "brave")
+
+
 def _ddgs_text(query: str, **kwargs: Any) -> Iterable[Any]:
-    return DDGS().text(query, **kwargs)
+    try:
+        results = list(DDGS().text(query, **kwargs))
+    except DDGSException as error:
+        if not _is_no_results(error):
+            raise  # the search itself failed (no internet, a timeout): trying more engines would only take longer
+        results = []
+    for engine in FALLBACK_ENGINES:
+        if results:
+            break
+        try:
+            results = list(DDGS().text(query, backend=engine, **kwargs))
+        except Exception as error:  # this engine found nothing or is unreachable: the next one may still answer
+            logger.info("Search engine %s gave no results (%s).", engine, type(error).__name__)
+            results = []
+    return results
 
 
 def web_search(

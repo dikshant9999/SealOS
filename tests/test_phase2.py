@@ -17,6 +17,12 @@ from llm.ollama_client import HealthReport
 from memory import manager
 
 
+@pytest.fixture
+def _no_search_decision(monkeypatch):
+    """These tests count the model calls of one answer; the extra "does this need a web search?" call is tested in test_spoken_and_search.py."""
+    monkeypatch.setenv("SEALOS_WEB_SEARCH", "off")
+
+
 def quiet(**overrides):
     defaults = dict(generator=lambda _: "Answer.", extractor=lambda _: {"memories": []}, searcher=lambda _: [])
     return Brain(**{**defaults, **overrides})
@@ -125,6 +131,7 @@ def fake_ollama(monkeypatch, *, content="Fine.", chunks=None):
     return calls
 
 
+@pytest.mark.usefixtures("_no_search_decision")
 def test_brain_thinks_only_for_hard_questions(isolated_sealos, monkeypatch):
     monkeypatch.setenv("SEALOS_PLANNING", "off")  # planning (tests/test_planning.py) makes several calls
     calls = fake_ollama(monkeypatch)

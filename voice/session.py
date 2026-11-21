@@ -26,6 +26,7 @@ class VoiceSession:
                  show: Callable[[str], None] = print, clock=None):
         self.brain, self.hear, self.transcriber, self.speech = brain, hear, transcriber, speech
         self.show, self.clock = show, clock
+        brain.spoken = True  # answers are heard aloud: one or two short sentences unless the user asks for more
 
     def say(self, text: str) -> None:
         """Print and speak a line Seal says on its own (not a model answer)."""

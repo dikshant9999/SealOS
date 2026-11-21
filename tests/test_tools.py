@@ -11,6 +11,12 @@ from llm.ollama_client import generate_stream
 from memory import manager
 
 
+@pytest.fixture(autouse=True)
+def _no_search_decision(monkeypatch):
+    """These tests count the model calls of one answer; the extra "does this need a web search?" call is tested in test_spoken_and_search.py."""
+    monkeypatch.setenv("SEALOS_WEB_SEARCH", "off")
+
+
 class FakeClock:
     def __init__(self):
         self.now = 0.0
@@ -217,6 +223,7 @@ def test_tools_setting(isolated_sealos, monkeypatch, mode, offered):
 
 
 def test_tools_are_not_offered_for_web_answers(isolated_sealos, monkeypatch):
+    monkeypatch.setenv("SEALOS_WEB_SEARCH", "on")
     monkeypatch.setenv("SEALOS_TOOLS", "on")
     requests = scripted_ollama(monkeypatch, "Sunny.")
     Brain(extractor=lambda _: {"memories": []}, searcher=lambda _: [{"title": "t", "body": "b", "href": "h"}]).respond(

@@ -6,6 +6,12 @@ from core.brain import Brain
 from core.config import read_config_file, load_settings
 from llm import ollama_client
 
+
+@pytest.fixture(autouse=True)
+def _no_search_decision(monkeypatch):
+    """These tests count the model calls of one answer; the extra "does this need a web search?" call is tested in test_spoken_and_search.py."""
+    monkeypatch.setenv("SEALOS_WEB_SEARCH", "off")
+
 HARD_HINGLISH = "1240 ko 3 logon mein baanto aur 10% tip jodo, step by step batao har ek ko kitna dena hoga"
 
 

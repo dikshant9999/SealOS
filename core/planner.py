@@ -45,6 +45,8 @@ Rewriting step (internal):
 - The user's question and a draft answer follow. The draft is correct but may be in the wrong language or script.
 - Rewrite the draft as the final reply, following the language rules and reply style above.
 - Keep every number, name and unit exactly as in the draft. Do not add, change or recalculate anything.
+- Never address the user in the feminine by default; use respectful gender-neutral "aap" forms ("आप कैसे हैं") unless the
+  saved information says the user is female.
 - Reply with only the rewritten answer. Do not mention the draft or this step."""
 
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)*")

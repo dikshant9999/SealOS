@@ -45,6 +45,8 @@ _SERVICE_TITLE = re.compile(
     r"(?:AI\s+|artificial intelligence\s+)?(?:assistant|helper|butler|servant)\b", re.IGNORECASE)
 # An em or en dash is not speakable and not how a friend writes: a comma, or a full stop before a new sentence.
 _DASH = re.compile(r"\s*[—–]\s*(\S?)")
+# A dash between two numbers is a range ("6–12 minutes"): said aloud it is "6 to 12", not "6, 12".
+_NUMBER_RANGE = re.compile(r"(?<=\d)\s*[—–]\s*(?=\d)")
 
 
 def _dash(match: re.Match) -> str:
@@ -105,7 +107,8 @@ class ReplyCleaner:
         self._last = " "  # the last character passed on, so markup at a piece boundary is still recognised
 
     def _out(self, text: str) -> str:
-        text = _ITALIC.sub("", _BOLD.sub("", self._last + text))[1:]
+        # The last character already passed on is put in front, so markup or a number range split over two pieces is seen.
+        text = _NUMBER_RANGE.sub(" to ", _ITALIC.sub("", _BOLD.sub("", self._last + text)))[1:]
         text = _tidy(_EMOJI.sub("", text))
         if self.strip_dollars:
             text = _DOLLAR_BEFORE_NUMBER.sub("", text)

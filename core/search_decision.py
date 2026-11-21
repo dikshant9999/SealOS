@@ -1,0 +1,126 @@
+"""Deciding whether a question needs a web search.
+
+A small model's idea of what it knows is not reliable (it described Infinity War when asked about Avengers: Doomsday), so
+for factual questions about the outside world Seal asks the model, in one short call without thinking, whether it can
+be sure of the answer: ``SEARCH: <query>`` or ``NO``. When that call fails or answers something else, the caller falls
+back to the regex in core/router.py. A second net catches replies that sound unsure (``sounds_unsure``).
+"""
+
+import logging
+import re
+
+from core.router import asks_about_user, detect_intent
+
+logger = logging.getLogger(__name__)
+
+MAX_DECISION_TOKENS = 40
+
+DECISION_PROMPT = """You decide whether answering the user's message needs a web search. Reply with exactly one line and nothing else:
+SEARCH: <a clean search query in English, 2 to 5 words: the key names plus the one thing asked about (plot, winner, price...)>
+or
+NO
+
+Today's date is {today}.
+
+Choose SEARCH for: films, TV shows, games, music, books, people, companies, products, sports results and fixtures, news, prices,
+releases, awards, elections, who holds an office or a job now (president, prime minister, CEO, captain), anything from 2024 or
+later, anything you do not clearly recognise, and any name you are not sure about. Choose SEARCH for requests that ask for facts about these ("tell me about X", "who is X", "when does X come out").
+Choose NO for stable knowledge: the distance to the Moon, capitals, definitions, history before 2024, science, maths ideas,
+how-to questions, advice, translations, opinions, jokes, greetings, small talk, and anything about the user themselves.
+When in doubt, choose SEARCH.
+The previous exchange, if there is one, is shown so you can resolve follow-ups such as "tell me more" or "when does it
+come out": write the query with the real names from it.
+
+Examples:
+Tell me about Avengers Doomsday. -> SEARCH: Avengers Doomsday plot
+Who won the last IPL? -> SEARCH: IPL latest winner
+Who is the prime minister of the UK? -> SEARCH: UK prime minister now
+What is the distance between Earth and Moon? -> NO
+Tell me about black holes. -> NO
+Why is the sky blue? -> NO
+How are you today? -> NO
+What does my sister like? -> NO"""
+
+_SEARCH = re.compile(r"^\W*SEARCH\s*:\s*(.+)$", re.IGNORECASE | re.DOTALL)
+_NO = re.compile(r"^\W*NO\b\W*$", re.IGNORECASE)
+_THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
+
+# Small talk and replies that never need the web (the model would say NO; this saves the call).
+_SMALL_TALK = re.compile(
+    r"^\W*(?:hi|hello|hey|hii+|yo|thanks?|thank you|ok(?:ay)?|cool|nice|great|good (?:morning|afternoon|evening|night)|bye|goodbye|"
+    r"how are you|how(?:'s| is) it going|what'?s up|namaste|namaskar|shukriya|dhanyavaad|theek hai|accha|haan|nahi|yes|no|"
+    r"(?:aap|tum) kaise (?:ho|hain|hai)|kaise ho|आप कैसे (?:हो|हैं)|तुम कैसे हो|कैसे हो|नमस्ते|धन्यवाद|शुक्रिया|ठीक है|अच्छा)"
+    r"(?:\W+(?:seal|there|buddy|friend|yaar))?\W*$", re.IGNORECASE)
+_OPINION = re.compile(r"\b(?:do you (?:like|think|prefer|feel|believe)|what do you think|your (?:opinion|favou?rite)|would you rather|"
+                      r"how do you feel|are you (?:happy|sad|real|human|an ai|alive|ok))\b", re.IGNORECASE)
+# Questions about Seal itself ("how was your day", "kya haal hai", "आपका नाम क्या है"): chat, never a web search. Skipping the
+# decision here matters in Hindi, where the decision call swaps the main model in and the language model back out.
+_ABOUT_SEAL = re.compile(
+    r"^\W*(?:(?:and|so|hey|ok(?:ay)?|seal)\W+)*(?:what|who|how|where|when|why)\b[^?]*?"
+    r"(?:\byour\b|\bare you\b|\bwere you\b|\bhave you been\b|\b(?:made|created|built|named) you\b"
+    r"|\bdo you (?:do|live|work|sleep|eat|feel|mean)\b)"
+    r"|\bkya (?:haal|hal)\b|^\W*(?:aur )?(?:kaisa|kya) chal raha\b|\bsab (?:theek|thik|badhiya)\b"
+    r"|\b(?:aap|tum)(?:ka|ki|ke|hara|hari|hare)\b|\b(?:aap|tum) (?:kaise|kaisi|kaun|kahan|kahaan|kya kar)\b"
+    r"|क्या हाल|^\W*(?:और )?(?:कैसा|क्या) चल रहा|सब ठीक|(?:आपक|तुम्हार)[ाीे]|(?:आप|तुम) (?:कैसे|कैसी|कौन|कहाँ|कहां|क्या कर)",
+    re.IGNORECASE)
+_STATEMENT_ABOUT_SELF = re.compile(r"^\W*(?:i am|i'm|im|i have|i've|my|i feel|i like|i love|i hate|main|mera|meri|mujhe|मैं|मेरा|मेरी)\b",
+                                   re.IGNORECASE)
+
+UNCERTAIN = re.compile(
+    r"\b(?:i'?m not (?:certain|sure|positive)|i am not (?:certain|sure)|not (?:certain|sure) (?:about|if|whether|what|that)|"
+    r"i (?:believe|think|guess|suppose|assume|recall|vaguely)|i(?:'| a)m (?:unsure|not aware|not familiar)|i (?:don'?t|do not) "
+    r"(?:know|have (?:any )?(?:information|details|data))|i could be (?:wrong|mistaken)|if i (?:remember|recall) (?:correctly|right)|"
+    r"as far as i know|to my knowledge|rumou?red?|reportedly|allegedly|supposedly|may or may not|"
+    r"as of my (?:last|knowledge|training)|my (?:training|knowledge) (?:data|cutoff|cut-off)|unconfirmed|"
+    r"(?:may|might|could) have changed|not (?:aware|familiar) (?:of|with)|can'?t (?:say|confirm|be sure)|cannot (?:say|confirm))\b"
+    r"|मुझे (?:पक्का )?नहीं (?:पता|मालूम)|शायद|मुझे लगता है|मुझे यक़ीन नहीं|पक्का नहीं|\bshayad\b|\bpakka nahi\b|\bmujhe nahi pata\b",
+    re.IGNORECASE)
+
+
+def sounds_unsure(reply: str) -> bool:
+    """The reply hedges ("I'm not certain", "I believe", "rumored") or admits it does not know."""
+    return bool(UNCERTAIN.search(reply))
+
+
+def worth_deciding(message: str) -> bool:
+    """A message that could be a factual question or request about the outside world. Small talk, opinions, statements
+    about the user and questions about the user's own details or about Seal itself are skipped (maths, timers, memory commands and the like
+    never get here: the router answers them first)."""
+    text = message.strip()
+    if not any(char.isalnum() for char in text) or _SMALL_TALK.match(text) or _OPINION.search(text):
+        return False
+    if asks_about_user(text) or _STATEMENT_ABOUT_SELF.match(text) or _ABOUT_SEAL.search(text):
+        return False
+    return detect_intent(text) == "llm"
+
+
+def parse_decision(raw: str) -> str | None | bool:
+    """``SEARCH: query`` -> the query; ``NO`` -> None; anything else -> False (no usable decision)."""
+    text = _THINK.sub("", raw or "").strip()
+    line = next((line.strip() for line in text.splitlines() if line.strip()), "")
+    if _NO.match(line):
+        return None
+    found = _SEARCH.match(line)
+    if found:
+        query = found.group(1).strip().strip("\"'`").strip()
+        query = re.sub(r"\s+", " ", query)[:200]
+        return query if re.search(r"\w", query) else False
+    return False
+
+
+FORCE_NOTE = ("\n\nThe answer so far sounded unsure, so a search is certain to be needed: reply with SEARCH: and the best "
+              "query. Do not reply NO.")
+
+
+def decide(generator, message: str, today: str, context: str = "", force: bool = False) -> str | None | bool:
+    """Ask the model. ``generator(messages)`` returns its text. Returns the search query, None for "no search needed",
+    or False when the call failed or the answer was not one of the two forms (the caller then uses its fallback).
+    ``context`` is the previous exchange; ``force`` demands a query (used when a reply sounded unsure)."""
+    system = DECISION_PROMPT.format(today=today) + (FORCE_NOTE if force else "")
+    user = f"{context}\n\nMessage: {message}" if context else message
+    prompt = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    try:
+        return parse_decision(generator(prompt))
+    except Exception as error:  # any failure of this optional step means "use the fallback", never a failed answer
+        logger.warning("Search decision failed (%s); using the rule-based fallback.", type(error).__name__)
+        return False

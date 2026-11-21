@@ -212,13 +212,13 @@ def _trim_repetition(text: str, model: str) -> str:
 
 
 def _call_model(settings: Settings, selected_model: str, messages: list[dict], *, think: bool, stream: bool = False,
-                tools: list[dict] | None = None) -> Any:
+                tools: list[dict] | None = None, max_tokens: int | None = None) -> Any:
     request = dict(
         model=selected_model,
         messages=messages,
         # Streamed calls are conversation (answers can vary); one-shot calls are exact work (extraction, planning).
         options={"temperature": settings.chat_temperature if stream else settings.temperature,
-                 "num_predict": MAX_TOKENS_THINKING if think else MAX_TOKENS_PLAIN},
+                 "num_predict": max_tokens or (MAX_TOKENS_THINKING if think else MAX_TOKENS_PLAIN)},
         keep_alive=settings.ollama_keep_alive,
         think=think,
     )
@@ -273,14 +273,14 @@ def _log_timings(settings: Settings, model: str, think: bool, started: float, fi
     )
 
 
-def generate(messages: list[dict], *, model: str | None = None, think: bool | None = None) -> str:
-    """Generate one complete response and validate the shape returned by Ollama."""
+def generate(messages: list[dict], *, model: str | None = None, think: bool | None = None, max_tokens: int | None = None) -> str:
+    """Generate one complete response and validate the shape returned by Ollama. ``max_tokens`` caps a short answer."""
     settings = load_settings()
     selected_model = model or settings.model
     use_think = _resolve_think(settings, think)
     started = perf_counter()
     try:
-        response = _call_model(settings, selected_model, messages, think=use_think)
+        response = _call_model(settings, selected_model, messages, think=use_think, max_tokens=max_tokens)
     except Exception as error:  # External-library boundary: every failure is classified and re-raised.
         classified = classify_error(error, model=selected_model)
         logger.warning("Ollama generation failed: %s (%s: %s)", classified, type(error).__name__, error)

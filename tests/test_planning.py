@@ -9,6 +9,12 @@ from llm import ollama_client
 from llm.ollama_client import LLMTimeoutError
 from memory import manager
 
+
+@pytest.fixture(autouse=True)
+def _no_search_decision(monkeypatch):
+    """These tests count the model calls of one answer; the extra "does this need a web search?" call is tested in test_spoken_and_search.py."""
+    monkeypatch.setenv("SEALOS_WEB_SEARCH", "off")
+
 HARD = "plan a 3 day trip to Goa"
 
 

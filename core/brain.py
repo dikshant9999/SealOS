@@ -13,19 +13,19 @@ from commands.web_search import WebSearchError, web_search
 from core import chat_search
 from core.config import ConfigurationError, load_settings
 from core.context_selector import select_context
-from core import memory_commands
+from core import memory_commands, search_decision, spoken
 from core.lessons import extract_lesson, find_lessons, is_answer_correction, select_lessons
 from core.memory_extractor import extract_memory, suggest_memories
 from core.memory_selector import select_memory
 from core import planner
 from core.model_tools import MAX_CALLS_PER_ROUND, MAX_TOOL_ROUNDS, ToolBox, might_need_tools
 from core.phrases import lessons_word, say, set_gender, things
-from core.prompt_builder import build_prompt, detect_reply_style
+from core.prompt_builder import build_prompt, describe_now, detect_reply_style
 from core.reply_cleanup import ReplyCleaner, clean_reply
 from core.router import (detect_intent, extract_search_query, is_search_request, math_expression, may_need_current_information,
                          needs_deep_thinking, say_request, search_topic)
 from core.text_match import stem, keywords
-from core.tool_registry import ALLOW, Tool, ToolInputError, ToolNotAllowedError, UnknownToolError
+from core.tool_registry import ALLOW, BLOCK, Tool, ToolInputError, ToolNotAllowedError, UnknownToolError
 from core.web_context import build_web_context
 from llm.ollama_client import LLMError, generate, generate_stream
 from memory.manager import (MULTI_VALUE_KEYS, add_lesson, add_suggestions, forget_all_memories, forget_lessons, forget_memories,
@@ -39,6 +39,9 @@ OUTDATED_NOTE_WEB = "This may have changed since my training. Say \"look up\" fo
 OUTDATED_NOTE_NO_WEB = "This may have changed since my training, and web search is turned off."
 WEB_SEARCH_FAILED_REPLY = "I couldn't retrieve web results for that right now."
 NOTHING_TO_REMEMBER_REPLY = say("nothing_to_remember")
+NO_ONLINE_REPLY = "I couldn't check that online just now, so what I know may be out of date."
+NOT_SEARCHED_REPLY = "I haven't checked that online, so I can't be sure about it."
+NOT_FOUND_ONLINE_REPLY = "I couldn't find reliable web results for that right now."
 WEB_SEARCH_DISABLED_REPLY = "Web search is turned off (SEALOS_WEB_SEARCH=off), so I can't look that up."
 # Invisible characters that terminals and pipes can prepend (e.g. a UTF-8 BOM from PowerShell).
 _INVISIBLE_INPUT_CHARACTERS = dict.fromkeys(map(ord, "\ufeff\u200b\u200c\u200d\u2060"))
@@ -175,6 +178,38 @@ def normalise_message(text: str) -> str:
     return text.translate(_INVISIBLE_INPUT_CHARACTERS).strip()
 
 
+class _Output:
+    """One generation's pieces on their way out: cleaned of habits the model keeps, and in spoken mode cut to a short answer.
+
+    It is the ``on_text`` of the model call; once a short answer is complete ``should_stop`` is true and generation stops.
+    """
+
+    def __init__(self, message: str, sink, trim: bool, style: str | None, long_answer: bool = False):
+        self.cleaner = ReplyCleaner(message)
+        self.sink = sink
+        self.trimmer = spoken.SpokenTrimmer(sink, style, long_answer) if trim else None
+
+    def _pass(self, text: str) -> None:
+        if text:
+            (self.trimmer.feed if self.trimmer else self.sink)(text)
+
+    def __call__(self, piece: str) -> None:
+        self._pass(self.cleaner.feed(piece))
+
+    def should_stop(self) -> bool:
+        return self.trimmer is not None and self.trimmer.done
+
+    def finish(self) -> None:
+        self._pass(self.cleaner.finish())
+        if self.trimmer:
+            self.trimmer.finish()
+
+
+def _stop_requested(on_text) -> bool:
+    check = getattr(on_text, "should_stop", None)
+    return bool(check()) if callable(check) else False
+
+
 @dataclass(frozen=True)
 class ChatResult:
     """Structured outcome of one turn, so any interface (terminal, app, speaker) can present it its own way."""
@@ -219,7 +254,7 @@ class Brain:
                  memory_replacer=replace_memory, suggester=suggest_memories, suggestion_adder=add_suggestions,
                  suggestions_loader=load_suggestions, suggestions_saver=save_suggestions, notice: bool | None = None,
                  lesson_extractor=extract_lesson, lessons_loader=load_lessons, lesson_adder=add_lesson, lesson_forgetter=forget_lessons,
-                 archive_loader=load_history_archive):
+                 archive_loader=load_history_archive, search_decider=None):
         self.generator = generator
         # Streaming uses the real Ollama stream only with the real generator; injected generators are
         # replayed as a single piece so tests and alternative backends behave the same way.
@@ -246,8 +281,15 @@ class Brain:
         self.lesson_adder = lesson_adder
         self.lesson_forgetter = lesson_forgetter
         self.archive_loader = archive_loader
+        # Voice mode sets this: answers become one or two short sentences, unless the user asks for more.
+        self.spoken = False
+        # decider(message, today, context) -> a search query, None (no search needed) or False (no decision: use the rules).
+        # Only the real model can decide; an injected generator has no such model behind it, so the rules decide.
+        self.search_decider = search_decider if search_decider is not None else (
+            self._ask_model_about_search if generator is generate else None)
         self.notice_in_background = True  # tests run the noticing step inline
         self._last_message_at = None
+        self._last_web = None  # the web results the last answer was built from, kept for "tell me more"
         self._style = None  # reply style of the current message: None (English), "hinglish" or "devanagari"
         self._turn = ([], False)  # the conversation history while a memory tool runs
         self._lesson_turn = ("", "")  # the question and answer the user is correcting while save_lesson runs
@@ -651,7 +693,66 @@ class Brain:
         for piece in stream:
             pieces.append(piece)
             on_text(piece)
+            if _stop_requested(on_text):
+                break  # the short spoken answer is complete; closing the stream stops the model
         return "".join(pieces).strip()
+
+    def _web_search_allowed(self) -> bool:
+        return self.web_search_enabled and self.toolbox.policy("web_search") != BLOCK
+
+    def _ask_model_about_search(self, message: str, today: str, context: str = "", force: bool = False):
+        """One short call to the main model, without thinking: "SEARCH: <query>", "NO", or no usable answer (False)."""
+        return search_decision.decide(lambda prompt: generate(prompt, think=False, max_tokens=search_decision.MAX_DECISION_TOKENS),
+                                      message, today, context, force)
+
+    def _search_query_after_doubt(self, message: str, asked: str, answered: str, now) -> str:
+        """The query for a search after an unsure answer; the model words it, else it is the message itself."""
+        today = describe_now(now) if now is not None else datetime.now().strftime("%A %d %B %Y")
+        context = f"Previous question: {asked[:200]}\nPrevious answer: {answered[:300]}" if asked and answered else ""
+        found = self.search_decider(message, today, context, True) if self.search_decider is not None else False
+        return found or search_topic(message) or message
+
+    def _search_plan(self, message: str, history: list[dict], today: str) -> tuple[str | None, bool, bool]:
+        """(query to search for or None, whether the answer should still be checked for doubt, whether the model itself
+        said a search is needed) for a message the model answers.
+
+        Factual questions about the outside world are put to the model ("can you be sure you know this?"). When it gives no
+        usable answer, the rules in core/router.py decide. Messages that are not such questions are never searched."""
+        if not self._web_search_allowed() or not search_decision.worth_deciding(message):
+            return None, False, False
+        asked = next((entry["content"] for entry in reversed(history) if entry.get("role") == "user"), "")
+        answered = next((entry["content"] for entry in reversed(history) if entry.get("role") == "assistant"), "")
+        context = f"Previous question: {asked[:200]}\nPrevious answer: {answered[:300]}" if asked and answered else ""
+        decided = self.search_decider(message, today, context) if self.search_decider is not None else False
+        if not decided and may_need_current_information(message):
+            # No usable answer from the model, or it was sure of something the rules know changes with time (who holds an
+            # office, "latest", a price): search. The model's NO is trusted only for knowledge that stays the same.
+            return search_topic(message) or message, True, False
+        return decided or None, True, bool(decided)
+
+    def _auto_search(self, query: str, message: str = "") -> tuple[str, list | None]:
+        """Search on Seal's own initiative, under the web_search permission: ("ok", results), ("blocked", None) when the
+        user turned it off or declined, or ("failed", None). A query that finds nothing is retried in simpler words,
+        because search engines return nothing for a long, over-specific query."""
+        words = query.split()
+        variants = list(dict.fromkeys(q for q in (query, " ".join(words[:3]), search_topic(message) if message else "") if q))
+        results = []
+        for variant in variants[:3]:
+            for attempt in range(2):  # the search backend sometimes fails once and works on the next call
+                try:
+                    results = self._timed("web_search", lambda: self.toolbox.call("web_search", {"query": variant}))
+                    break
+                except ToolNotAllowedError:
+                    return "blocked", None
+                except Exception:  # no internet, a slow search, a flaky backend
+                    logger.warning("Web search failed.", exc_info=True)
+                    if attempt:
+                        # Failed twice: the search itself is down (no internet), and other wordings would only make the
+                        # user wait longer for the same failure. Nothing could be checked: the answer says so.
+                        return "failed", None
+            if results:
+                break
+        return "ok", results
 
     def _tools_available(self) -> bool:
         return self.tool_streamer is not None and self.tools_mode != "off"
@@ -675,10 +776,12 @@ class Brain:
                         on_text(" ")  # keep text from separate rounds apart
                     on_text(piece)
                 pieces.append(piece)
+                if _stop_requested(on_text):
+                    break
             text = "".join(pieces).strip()
             if text:
                 said.append(text)
-            if not calls:
+            if not calls or _stop_requested(on_text):
                 return " ".join(said)
             calls = calls[:MAX_CALLS_PER_ROUND]
             messages.append({"role": "assistant", "content": text,
@@ -829,6 +932,21 @@ class Brain:
             logger.error("Could not load long-term memory; answering without it.", exc_info=True)
             memory = {}
         relevant_memory = self._timed("memory_select", lambda: select_memory(memory, message))
+        try:
+            now = self.clock.now()
+        except Exception:  # an unusable time zone must not stop the answer
+            now = None
+        previous_question = next((entry["content"] for entry in reversed(history) if entry.get("role") == "user"), "")
+        previous_answer = next((entry["content"] for entry in reversed(history) if entry.get("role") == "assistant"), "")
+        # Seal searches whenever it cannot be sure it knows (see _search_plan), and checks an answer it gave without searching.
+        auto_query, check_for_doubt, searched_by_seal, model_asked_to_search = None, False, False, False
+        # "Tell me more" has no topic of its own: it goes on from the last answer, with the same web results if it had any.
+        follow_up = intent == "llm" and spoken.is_follow_up(message, previous_answer)
+        if follow_up:
+            check_for_doubt = self._web_search_allowed() and self._last_web is None
+        elif intent == "llm" and not is_answer_correction(message):
+            today = describe_now(now) if now is not None else datetime.now().strftime("%A %d %B %Y")
+            auto_query, check_for_doubt, model_asked_to_search = self._search_plan(message, history, today)
         if intent == "web":
             # "search the web" alone means: search what we were just talking about.
             query = extract_search_query(message) or _earlier_topic(history)
@@ -844,8 +962,24 @@ class Brain:
             if not results:
                 return ChatResult("I couldn't find reliable web results for that right now.", intent, used_web=True)
             web_context = build_web_context(results)
+        elif auto_query:
+            status, results = self._auto_search(auto_query, message)
+            if status == "failed":
+                return ChatResult(NO_ONLINE_REPLY, intent, error="WebSearchError")
+            if status == "ok" and not results:
+                return ChatResult(NOT_FOUND_ONLINE_REPLY, intent, used_web=True)
+            if status == "blocked" and model_asked_to_search:
+                # Seal cannot be sure it knows this and may not search: it says so instead of guessing.
+                return ChatResult(NOT_SEARCHED_REPLY, intent)
+            web_context = build_web_context(results) if status == "ok" else None
+            searched_by_seal = web_context is not None  # shown as "(Used: web search.)": the user did not ask for it
+            check_for_doubt = False  # it was searched (or the user said no): nothing left to check
+        elif follow_up and self._last_web:
+            web_context, searched_by_seal = self._last_web, True
         else:
             web_context = None
+        if intent in {"llm", "web"}:
+            self._last_web = web_context
         try:
             noted = self.suggestions_loader()
         except OSError:
@@ -856,34 +990,49 @@ class Brain:
             lessons = []
         # The user says Seal's last answer was wrong: after replying, Seal offers to keep the lesson.
         correcting_answer = intent == "llm" and is_answer_correction(message)
-        previous_question = next((entry["content"] for entry in reversed(history) if entry.get("role") == "user"), "")
-        previous_answer = next((entry["content"] for entry in reversed(history) if entry.get("role") == "assistant"), "")
         context, asked_before, earlier_answers = _without_repeats(select_context(history, message), message)
         if past_chats is not None:
             # Earlier answers to searches can be wrong (a made-up date); the excerpts are the truth, so hide them.
             context = _without_searches(context)
-        try:
-            now = self.clock.now()
-        except Exception:  # an unusable time zone must not stop the answer
-            now = None
-        prompt = self._timed("prompt_build", lambda: build_prompt(relevant_memory, context, message, web_context,
-                                                                     self.reply_language, noted, lessons, past_chats, now,
-                                                                     self.seal_gender))
-        if asked_before:
-            # A small model copies its earlier answer word for word when it can see it; this keeps replies fresh.
-            prompt[0] = {**prompt[0], "content": prompt[0]["content"] + REPEATED_QUESTION_NOTE.format(times=asked_before + 1)}
+        # Voice mode: short answers, unless the user asks for more ("tell me more", "in detail", a yes to "Want the details?").
+        long_answer = self.spoken and spoken.wants_long_answer(message, previous_answer)
+        trim = self.spoken  # short answers are cut to two sentences, long ones to about 120 words
+
+        def build(web: str | None) -> list[dict]:
+            built = build_prompt(relevant_memory, context, message, web, self.reply_language, noted, lessons, past_chats, now,
+                                 self.seal_gender, self.spoken, long_answer)
+            if asked_before:
+                # A small model copies its earlier answer word for word when it can see it; this keeps replies fresh.
+                built[0] = {**built[0], "content": built[0]["content"] + REPEATED_QUESTION_NOTE.format(times=asked_before + 1)}
+            return built
+
+        prompt = self._timed("prompt_build", lambda: build(web_context))
         think = needs_deep_thinking(message)
         delivered, tools_used, revised = [], [], []
-        cleaner = ReplyCleaner(message)
+        if searched_by_seal:
+            tools_used.append("web_search")
+        held = []  # an answer held back until it has been checked
 
         def show(text: str) -> None:
             if text:
                 delivered.append(text)
                 on_text(text)
 
-        # A repeated question is answered first and shown after checking it is not the old answer again.
-        stream_to = None if on_text is None else (lambda piece: show(cleaner.feed(piece)))
-        if asked_before and on_text is not None:
+        def final_text(raw: str) -> str:
+            text = clean_reply(raw, message)
+            return spoken.shorten(text, self._style, long_answer) if trim else text
+
+        # A repeated question is answered first and shown after checking it is not the old answer again; an answer given
+        # without searching is shown after checking it does not sound unsure (then it is searched and answered again).
+        holding = check_for_doubt or bool(asked_before)
+
+        def new_output(hold: bool) -> _Output:
+            held.clear()
+            return _Output(message, held.append if hold else show, trim, self._style, long_answer)
+
+        output = None if on_text is None else new_output(holding)
+        stream_to = output
+        if asked_before and output is not None:
             stream_to = lambda _piece: None
         planned = self._plan_first(intent, message)
         if planned:
@@ -907,25 +1056,45 @@ class Brain:
             generate_reply = lambda: self._generate(prompt, think, stream_to)
         try:
             reply = self._timed("llm_generate", generate_reply)
-            if asked_before and _repeats_answer(clean_reply(reply, message), earlier_answers):
+            if asked_before and _repeats_answer(final_text(reply), earlier_answers):
                 # Same words as before: show the model its earlier answers and make it say something else.
                 logger.info("Model repeated an earlier answer to a repeated question; asking again.")
                 shown = "\n".join(f"- {answer[:400]}" for answer in earlier_answers[-3:])
                 prompt[0] = {**prompt[0], "content": prompt[0]["content"] + REPEAT_RETRY_NOTE.format(answers=shown)}
                 reply = self._timed("llm_generate", generate_reply)
+            if check_for_doubt and search_decision.sounds_unsure(final_text(reply)):
+                # Seal answered from memory and is not sure: search, and answer again from the results (nothing was shown yet).
+                logger.info("The answer sounded unsure; searching and answering again.")
+                query = self._timed("search_query", lambda: self._search_query_after_doubt(message, previous_question,
+                                                                                         previous_answer, now))
+                status, results = self._auto_search(query, message)
+                if status == "failed":
+                    return ChatResult(NO_ONLINE_REPLY, intent, error="WebSearchError", used_thinking=think)
+                if status == "ok":
+                    if not results:
+                        return ChatResult(NOT_FOUND_ONLINE_REPLY, intent, used_web=True, used_thinking=think)
+                    web_context = self._last_web = build_web_context(results)
+                    tools_used.append("web_search")
+                    prompt = build(web_context)
+                    holding = False
+                    output = None if on_text is None else new_output(False)
+                    stream_to = (lambda _piece: None) if asked_before and output is not None else output
+                    reply = self._timed("llm_generate", generate_reply)
         except LLMError as error:
             # The failure reply is not a real assistant turn, so this exchange is not added to history.
             logger.warning("LLM generation failed (%s): %s; exchange not saved to history.", type(error).__name__, error)
             return ChatResult(error.user_message, intent, used_web=web_context is not None, error=type(error).__name__,
                               streamed=False, used_thinking=think, tools_used=tuple(tools_used),
                               tool_labels=self._tool_labels(tools_used), used_planning=planned)
-        if on_text is not None:
+        if output is not None:
             if asked_before:
-                show(cleaner.feed(reply))
-            show(cleaner.finish())
-        reply = clean_reply(reply, message)
+                output(reply)
+            output.finish()
+            if holding:
+                show("".join(held))
+        reply = final_text(reply)
         outdated = None
-        if intent == "llm" and may_need_current_information(message):
+        if intent == "llm" and web_context is None and may_need_current_information(message):
             outdated = OUTDATED_NOTE_WEB if self.web_search_enabled else OUTDATED_NOTE_NO_WEB
         if intent == "llm" and self.notice_enabled and not correcting_answer and _ABOUT_SELF.search(message.lower()) \
                 and not message.rstrip().endswith("?"):
