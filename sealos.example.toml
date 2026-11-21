@@ -45,13 +45,15 @@
 # Model creativity, 0 to 2, for chat replies. Higher gives more varied, natural wording; lower repeats itself more.
 # chat_temperature = 0.7
 
-# Internet search for explicit requests ("search for ...", "look up ..."). true = on, false = off.
+# Internet search, for explicit requests ("search for ...") and when Seal isn't sure it knows something. true = on, false = off.
+# Searches Seal decides on run without asking; tool_permissions = { web_search = "ask" } makes it ask first.
 # web_search = true
 
 # Tool permissions, per tool: "allow" runs it, "ask" asks you first (a direct command like "look up ..." counts
 # as a yes), "block" turns it off. Defaults: looking things up and timers are allowed; anything that sends data
 # off this computer asks. Tools: calculate, current_time, current_date, start_timer, timer_status, cancel_timer,
-# stopwatch, web_search, list_files, read_file. The file tools ask by default.
+# stopwatch, web_search, list_files, read_file, camera. The file tools ask by default; the camera runs when you ask for it
+# directly ("what do you see") and "block" turns it off.
 # tool_permissions = { web_search = "allow", start_timer = "ask" }
 
 # The only folder Seal's file tools may read (they never write). Default: a "workspace" folder in your profile.
@@ -111,3 +113,19 @@
 # model that listens for them. Nothing is recorded or sent anywhere.
 # wake_phrases = ["hey seal", "wake up seal", "seal wake up", "i'm home seal", "daddy's home seal"]
 # wake_model = "tiny"
+
+# --- Vision: the camera (install the extras first: python -m pip install -r requirements-vision.txt) ---
+# The camera opens only for the moment you ask ("what do you see", "read this", "who is there") and closes again.
+# Pictures are never saved unless you say "take a photo". Saying "camera off" (or "camera band karo") turns it off
+# until "camera on"; that choice is kept across restarts. Faces are known only after you say yes, and only
+# embeddings are saved (never photos). Face models: python -m vision.download
+
+# Use the camera at all. false = never, and "camera on" can't turn it on.
+# vision = true
+
+# Which camera to open. See the list with: python -m vision.camera --list
+# camera_index = 0
+# (python -m vision.camera --list shows names; --snap 1 takes a test photo from camera 1 and tells you if it is dark or blurry)
+
+# Ollama model that looks at the picture (must be installed: ollama pull <model>).
+# vision_model = "qwen2.5vl:7b"

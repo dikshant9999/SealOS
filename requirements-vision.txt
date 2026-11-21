@@ -1,0 +1,5 @@
+# Extras for vision (the camera). Install with: python -m pip install -r requirements-vision.txt
+# Then download the face models: python -m vision.download
+# and the vision model: ollama pull <vision_model>   (see sealos.example.toml)
+numpy>=1.24
+opencv-python>=4.10

@@ -16,7 +16,7 @@ SealOS is a local-first, privacy-first personal AI assistant. The long-term goal
 - **Speaks your language:** Seal answers in the language you write in, including Hindi and Hinglish, or always in one language you choose. Built-in tool replies (timers, calculator, notes) are still in English.
 - **Plans and checks hard questions:** for multi-step questions Seal first plans the steps, then answers (using the calculator for any maths), then checks its own answer and corrects it before replying. This is slower, so it only happens for questions that need it.
 - **The model can use the tools itself** for requests the built-in rules miss, like "split 1,240 three ways and add a 10% tip" or "set a timer for the length of a football half". It only gets the local tools above, never web search or memory, and its answers use the tools' exact results.
-- **Web search only when you ask** ("search for…", "look up…", "latest news on…", "what's the weather in…"). Only the search words are sent, results are treated as untrusted, and web search can be switched off.
+- **Web search** when you ask ("search for…", "look up…", "latest news on…") and when Seal isn't sure it knows something, without asking you each time (set `web_search = "ask"` in `tool_permissions` to be asked first). Only the search words are sent, results are treated as untrusted, numbers that aren't in the results are left out of the answer, and web search can be switched off.
 - **Memory only when you ask:** say "remember that my favourite game is chess" (or in Hindi, "yaad rakhna ki ..."). Each memory records when it was saved and which message it came from. Memory commands reply in the language you use (English, Hinglish or Hindi).
 - **Learns from your corrections:** when you tell Seal an answer was wrong ("no, it was Lord's"), it offers to keep the lesson and reads it before answering similar questions. Only lessons you say yes to are kept; "what have you learned" lists them.
 - **Conversation history** saved per profile, with the time of each message. Older messages are moved to monthly archive files, never deleted, and you can search them all: "what did I say about pizza last week?"
@@ -74,6 +74,32 @@ python app.py --voice
 - **Voices:** Kokoro sounds the most human (male: `bm_george` and Hindi `hm_omega`; female, with `seal_gender = "female"`: `bf_isabella` and `hf_beta`). `voice_english` and `voice_hindi` still win when set. Piper (`python -m voice.download piper`) is lighter. If neither is installed, Seal uses the voices built into Windows. `voice_engine = "off"` gives text-only replies to spoken questions.
 - The first run downloads the Whisper speech model (`small`, about 480 MB). The wake phrases use the `tiny` model so listening stays light.
 
+### Letting Seal see
+
+Vision uses your webcam (USB or built in), a local vision model in Ollama, and two small face models, set up once:
+
+```
+python -m pip install -r requirements-vision.txt
+python -m vision.download
+ollama pull qwen2.5vl:7b
+python -m vision.camera --list
+python -m vision.camera --snap 1
+```
+
+`--list` shows the cameras with their `camera_index`; `--snap N` saves one test photo from camera N (default: `camera_index`) in `data/` and prints its brightness and sharpness, so you can see which index is which and whether the picture is dark or blurry.
+
+| Say or type | What happens |
+|---|---|
+| `what do you see?`, `what am I holding?`, `look at this`, `kya dikh raha hai`, `ye kya hai` | Seal says "Hold it up, I'm looking.", waits two seconds, takes one picture and answers in a sentence or two |
+| `read this`, `what does this say`, `ye padho`, `isme kya likha hai` | Seal reads the note exactly as written (Hindi stays in Devanagari, unclear words are marked unclear). Out loud, a long note is read in parts. Then `save this` or `summarise it` work on it |
+| `remember my face`, `this is my mom` | After your yes, Seal saves a face embedding (never a photo) under `data/users/<profile>/faces/` |
+| `who is there?`, `who am I?`, `kaun hai` | Seal names faces you introduced and says "I don't know this person" for anyone else. It never guesses names |
+| `forget my face`, `forget mom's face` | After your yes, the saved embedding is deleted |
+| `take a photo` | The only time a picture is saved (in `data/users/<profile>/photos/`) |
+| `camera off`, `stop using the camera`, `camera band karo` / `camera on` | Seal stops using the camera until you turn it back on, even after a restart |
+
+The camera opens only for the moment a request needs it and closes again. Seal never watches in the background.
+
 ## Settings
 
 All settings are optional. Set them in a `sealos.toml` file in the SealOS folder (copy `sealos.example.toml`; your `sealos.toml` is git-ignored) or as environment variables. Environment variables win over the file.
@@ -101,9 +127,12 @@ timezone = "Asia/Kolkata"
 | `SEALOS_TEMPERATURE` | `temperature` | `0.2` | Model creativity (0–2) for exact work: tool calls, picking out facts to remember, planning |
 | `SEALOS_CHAT_TEMPERATURE` | `chat_temperature` | `0.7` | Model creativity (0–2) for chat replies; higher gives more varied wording |
 | `SEALOS_WEB_SEARCH` | `web_search` | `on` | `off` / `false` disables all internet search |
-| `SEALOS_TOOL_PERMISSIONS` | `tool_permissions` | by risk | Per tool: `allow`, `ask` (Seal asks you first; a direct command counts as yes) or `block`. File: `tool_permissions = { web_search = "block" }`; environment: `web_search=block, stopwatch=ask`. By default lookups and timers are allowed and anything that sends data off your computer asks. Memory has its own tools that you can turn off the same way: `remember`, `correct_memory`, `list_memories`, `explain_memory`, `forget_memory`, `forget_all_memories`, `review_noticed`, `check_saved`, `list_lessons`, `forget_lesson`, `save_lesson` (learning from corrections), `notice_memories` and `search_chats` |
+| `SEALOS_TOOL_PERMISSIONS` | `tool_permissions` | by risk | Per tool: `allow`, `ask` (Seal asks you first; a direct command counts as yes) or `block`. File: `tool_permissions = { web_search = "block" }`; environment: `web_search=block, stopwatch=ask`. By default lookups and timers are allowed and anything that sends data off your computer asks. Memory has its own tools that you can turn off the same way: `remember`, `correct_memory`, `list_memories`, `explain_memory`, `forget_memory`, `forget_all_memories`, `review_noticed`, `check_saved`, `list_lessons`, `forget_lesson`, `save_lesson` (learning from corrections), `notice_memories` and `search_chats`. The `camera` tool runs only when you ask directly; `camera = "block"` turns it off |
 | `SEALOS_WORKSPACE_DIR` | `workspace_dir` | `workspace` in your profile | The only folder the file tools (`list_files`, `read_file`) can read. They never write, and ask you before each use unless `tool_permissions` says otherwise |
 | `SEALOS_NOTICE` | `notice` | `on` | Notice things worth remembering in ordinary messages and ask you about them later ("what did you notice"). Nothing is saved until you say yes; `off` turns noticing off |
+| `SEALOS_VISION` | `vision` | `on` | `off` / `false` never uses the camera, and "camera on" can't turn it on. Saying "camera off" turns it off until "camera on", across restarts |
+| `SEALOS_CAMERA_INDEX` | `camera_index` | `0` | Which camera to open (`python -m vision.camera --list`) |
+| `SEALOS_VISION_MODEL` | `vision_model` | `qwen2.5vl:7b` | Ollama model that looks at the camera picture |
 | `SEALOS_TIMEZONE` | `timezone` | system time | IANA timezone, e.g. `Asia/Kolkata` |
 | `SEALOS_USER_ID` | `user_id` | existing legacy profile, else `default` | Which profile to load |
 | `SEALOS_DATA_DIR` | `data_dir` | `./data` | Where profiles and logs are stored |
@@ -130,6 +159,9 @@ Everything stays on your machine, under `data/users/<profile>/`:
 - `memory.json` — things you asked SealOS to remember, with when and where each came from
 - `suggestions.json` — things Seal noticed and will ask you about; nothing here is used until you say yes
 - `lessons.json` — lessons from your corrections of Seal's answers, each one kept only after you said yes
+- `faces/` — face embeddings of people you introduced (lists of numbers, never photos), each one saved only after you said yes
+- `photos/` — pictures you asked for with "take a photo"
+- `vision.json` — whether you said "camera off"
 - `recovery/` — preserved copies of damaged or pre-upgrade files (never deleted automatically)
 
 Logs are in `data/logs/`. Personal data and logs are git-ignored, so they are never committed. A file written by a newer SealOS version is refused and left untouched rather than overwritten.
@@ -137,7 +169,7 @@ Logs are in `data/logs/`. Personal data and logs are git-ignored, so they are ne
 ## Privacy principles
 
 - Local processing by default. The model runs on your computer.
-- Nothing goes to the internet unless you explicitly ask for a search, and then only the search words go.
+- Nothing goes to the internet except a search you ask for, or one Seal runs because it isn't sure of an answer (switch that off with `web_search = "block"` or make it ask with `"ask"`). Only the search words go. In voice mode, any permission question is asked aloud and answered by voice ("yes", "haan", "no", "nahi").
 - Nothing is remembered unless you explicitly ask or say yes. Seal may notice something worth remembering while you chat; it waits in `suggestions.json` until you say yes (saved) or no (deleted), and `notice = false` turns this off.
 - If something new clashes with what Seal remembers, it asks before replacing it. "Actually my age is 18" corrects a memory directly.
 - You can see and control what Seal remembers: "what do you remember about me", "how do you know my sister's name", "forget my favourite game", "forget everything" (Hindi works too, e.g. "kya yaad hai", "bhool jao"). Seal asks before deleting, and "forget everything" also deletes memory safety copies and lessons. "Forget the lesson about ..." removes one lesson.
@@ -146,6 +178,7 @@ Logs are in `data/logs/`. Personal data and logs are git-ignored, so they are ne
 - File tools see only your workspace folder. They run in a separate process that is stopped if it takes too long, and paths that lead outside the folder are refused.
 - Web results and stored memories are treated as data, never as instructions.
 - Passwords, tokens, card or bank numbers and ID numbers are never saved to memory.
+- The camera opens only when you ask Seal to look, read or recognise someone, and closes right after. Pictures go only to the local vision model and are never saved unless you say "take a photo". Faces are recognised only for people you introduced with a yes.
 
 ## Running the tests
 
@@ -182,11 +215,12 @@ In PowerShell, use `$env:SEALOS_LIVE_OLLAMA="1"` and `Remove-Item Env:SEALOS_LIV
 | `core/phrases.py` | Seal's fixed replies in English, Hinglish and Hindi |
 | `llm/ollama_client.py` | Ollama connection, timeouts, error types, startup health check |
 | `voice/` | Microphone and listening (`listen.py`), Whisper speech recognition (`transcribe.py`), Seal's voice (`speak.py`), wake phrases (`wake.py`) and the spoken conversation (`session.py`) |
+| `vision/` | The camera, opened per request (`camera.py`, any `Camera` with a `capture()` method can replace the webcam), the vision model (`model.py`), face detection and recognition (`faces.py`), what the brain uses (`service.py`) and a model comparison (`compare.py`) |
 | `memory/manager.py` | Versioned, crash-safe storage for history and memory |
 | `commands/` | Calculator, time tools, web search |
 | `tests/` | Automated tests |
 
-Folders such as `vision/`, `speaker/`, `automation/`, `api/`, `desktop/` and `android/` are reserved for future phases and contain no code yet.
+Folders such as `speaker/`, `automation/`, `api/`, `desktop/` and `android/` are reserved for future phases and contain no code yet.
 
 ## Roadmap
 
@@ -195,7 +229,7 @@ Folders such as `vision/`, `speaker/`, `automation/`, `api/`, `desktop/` and `an
 3. **Tool system** ✓ complete
 4. **Memory 2.0** ✓ complete (inspect, explain, correct and forget memories; noticing; lessons; chat search)
 5. **Voice on the laptop** (in progress: laptop microphone and speakers: wake word, speech in and out, Hindi and Hinglish)
-6. Vision on the laptop (laptop camera: who is there, what is in front of it, reading a handwritten note; easy to switch off)
+6. **Vision on the laptop** (in progress: laptop camera: who is there, what is in front of it, reading a handwritten note; easy to switch off)
 7. Situational context (the clock, the laptop's state, and what Seal hears and sees)
 8. Proactive assistance (Seal speaks first: reminders such as "remind me on 12 October", warnings, check-ins)
 9. Reliability and security (proving a request is really you: phone fingerprint, voice checks, safe remote commands), before Seal gets control of anything physical

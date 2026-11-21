@@ -53,8 +53,12 @@ CONFIG_FILE_KEYS = {
     "speech_language": "SEALOS_SPEECH_LANGUAGE",
     "wake_phrases": "SEALOS_WAKE_PHRASES",
     "wake_model": "SEALOS_WAKE_MODEL",
+    "vision": "SEALOS_VISION",
+    "camera_index": "SEALOS_CAMERA_INDEX",
+    "vision_model": "SEALOS_VISION_MODEL",
 }
 DEFAULT_WAKE_PHRASES = ("hey seal", "wake up seal", "seal wake up", "i'm home seal", "daddy's home seal")
+DEFAULT_VISION_MODEL = "qwen2.5vl:7b"
 VOICE_ENGINES = ("auto", "kokoro", "piper", "windows", "off")
 SEAL_GENDERS = ("male", "female")
 
@@ -99,6 +103,11 @@ class Settings:
     speech_language: str | None = None  # None: detect; "en" or "hi" fixes it
     wake_phrases: tuple[str, ...] = DEFAULT_WAKE_PHRASES  # what wakes Seal up in hands-free mode
     wake_model: str = "tiny"  # small, fast Whisper model that listens for the wake phrases
+    # Vision (Phase 6). See vision/ and sealos.example.toml.
+    vision_enabled: bool = True  # the camera may be used when asked; "camera off" also turns it off until "camera on"
+    camera_index: int = 0  # which camera OpenCV opens (python -m vision.camera --list)
+    vision_model: str = DEFAULT_VISION_MODEL  # Ollama model that looks at the camera picture
+    vision_dir: Path | None = None  # face model files; None: <data_dir>/vision
 
 
 def _validate_user_id(user_id: str, users_dir: Path) -> str:
@@ -185,7 +194,7 @@ def read_config_file(path: Path) -> dict[str, str]:
             values[CONFIG_FILE_KEYS[key]] = ", ".join(value)
             continue
         if isinstance(value, bool):
-            text = ("on" if value else "off") if key in {"web_search", "think", "tools", "planning", "notice"} else ("true" if value else "false")
+            text = ("on" if value else "off") if key in {"web_search", "think", "tools", "planning", "notice", "vision"} else ("true" if value else "false")
         elif isinstance(value, (int, float, str)):
             text = str(value)
         else:
@@ -275,6 +284,14 @@ def _wake_phrases(environment: Mapping[str, str]) -> tuple[str, ...]:
         raise ConfigurationError("SEALOS_WAKE_PHRASES must be a comma-separated list of phrases of at least two words, "
                                  "such as 'hey seal, wake up seal'.")
     return phrases
+
+
+def _camera_index(environment: Mapping[str, str]) -> int:
+    raw = environment.get("SEALOS_CAMERA_INDEX", "0").strip() or "0"
+    if not re.fullmatch(r"\d{1,2}", raw):
+        raise ConfigurationError("SEALOS_CAMERA_INDEX must be a camera number such as 0 or 1 "
+                                 "(see: python -m vision.camera --list).")
+    return int(raw)
 
 
 def _think_mode(environment: Mapping[str, str]) -> str:
@@ -371,4 +388,8 @@ def load_settings(*, base_dir: Path | None = None, environ: Mapping[str, str] | 
         speech_language=_speech_language(environment),
         wake_phrases=_wake_phrases(environment),
         wake_model=_name(environment, "SEALOS_WAKE_MODEL") or "tiny",
+        vision_enabled=_switch(environment, "SEALOS_VISION", True),
+        camera_index=_camera_index(environment),
+        vision_model=_name(environment, "SEALOS_VISION_MODEL") or DEFAULT_VISION_MODEL,
+        vision_dir=data_dir / "vision",
     )
