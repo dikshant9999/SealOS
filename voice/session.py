@@ -6,6 +6,9 @@ Hands-free (--hands-free): Seal waits for a wake phrase such as "hey seal" and t
 
 import logging
 import re
+import threading
+import time
+from contextlib import contextmanager
 from typing import Callable
 
 from core.spoken import yes_no
@@ -16,6 +19,9 @@ from voice.wake import greeting_for, match_wake_phrase
 
 logger = logging.getLogger(__name__)
 
+REMINDER_PATIENCE_SECONDS = 90  # a reminder waits this long for you to finish speaking, then is said anyway
+SPEECH_TAIL_SECONDS = 0.3  # the room still rings for a moment after the speaker stops; the microphone stays muted through it
+
 EXIT_WORDS = {"exit", "quit", "goodbye seal", "bye seal", "go to sleep seal", "seal go to sleep"}
 
 
@@ -25,9 +31,14 @@ def _is_exit(text: str) -> bool:
 
 class VoiceSession:
     def __init__(self, brain, hear: Callable[[], object], transcriber, speech: SpeechQueue | None,
-                 show: Callable[[str], None] = print, clock=None):
+                 show: Callable[[str], None] = print, clock=None, mic=None, sleep=time.sleep):
         self.brain, self.hear, self.transcriber, self.speech = brain, hear, transcriber, speech
         self.show, self.clock = show, clock
+        # mic has mute(), unmute() and user_speaking (voice.listen.Microphone): Seal never listens to its own voice, and a
+        # reminder never talks over you.
+        self.mic, self._sleep = mic, sleep
+        self._turn = threading.RLock()  # held while an answer is being worked out, so a reminder waits for it
+        self._mute_lock, self._mute_depth = threading.Lock(), 0
         brain.spoken = True  # answers are heard aloud: one or two short sentences unless the user asks for more
         brain.announce = self.say  # "Hold it up, I'm looking." is spoken before the camera opens
         # Permission questions are asked aloud and answered by voice ("yes", "haan", "nahi"), not typed.
@@ -35,12 +46,32 @@ class VoiceSession:
         if getattr(brain, "toolbox", None) is not None:
             brain.toolbox.confirm = self.confirm
 
+    @contextmanager
+    def _muted(self):
+        """The microphone is off while Seal speaks, and what it captured in the meantime is thrown away."""
+        if self.mic is None:
+            yield
+            return
+        with self._mute_lock:
+            self._mute_depth += 1
+            if self._mute_depth == 1:
+                self.mic.mute()
+        try:
+            yield
+        finally:
+            self._sleep(SPEECH_TAIL_SECONDS)
+            with self._mute_lock:
+                self._mute_depth -= 1
+                if self._mute_depth == 0:
+                    self.mic.unmute()
+
     def say(self, text: str) -> None:
         """Print and speak a line Seal says on its own (not a model answer)."""
         self.show(f"\nSeal: {text}")
         if self.speech is not None:
-            self.speech.say(text)
-            self.speech.wait()
+            with self._muted():
+                self.speech.say(text)
+                self.speech.wait()
 
     def confirm(self, tool, arguments: dict) -> bool:
         """Ask a yes/no permission question aloud and listen for the answer. Anything but a clear yes is a no."""
@@ -56,6 +87,23 @@ class VoiceSession:
         self.say("I didn't catch a clear yes, so I'll leave it.")
         return False
 
+    def deliver_reminder(self, reminder) -> None:
+        """Called by the scheduler thread when a reminder is due: a chime, then Seal says it (queued behind anything being said)."""
+        from core.chime import chime
+        text = self.brain.reminder_text(reminder)
+        waited = 0.0
+        while self.mic is not None and self.mic.user_speaking and waited < REMINDER_PATIENCE_SECONDS:
+            self._sleep(0.1)  # you are in the middle of a sentence: let you finish, then say it
+            waited += 0.1
+        with self._turn:  # and not in the middle of an answer either
+            with self._muted():
+                chime()
+                self.show(f"\nSeal: {text}")
+                if self.speech is not None:
+                    self.speech.say(text)
+                    self.speech.wait()
+        self.brain.reminder_flow.after_fire([reminder])
+
     def listen_once(self) -> str:
         """Record one utterance and return it as text ("" if nothing was understood)."""
         self.show("\n(Listening... speak now)")
@@ -68,6 +116,12 @@ class VoiceSession:
 
     def answer(self, message: str) -> None:
         """Ask the brain and speak the answer sentence by sentence as it streams in."""
+        with self._turn:  # a reminder that fires meanwhile waits until the answer is done
+            self._answer(message)
+
+    def _answer(self, message: str) -> None:
+        for line in getattr(self.brain, "proactive_lines", lambda: [])():
+            self.say(line)  # spoken before the answer: check-in, battery warning, offers (never in quiet hours)
         splitter, shown = SpeechSplitter(), []
 
         def on_text(piece: str) -> None:
@@ -97,7 +151,8 @@ class VoiceSession:
         for note in result.notes():
             self.show(f"\n{note}")  # notes such as "(Used: calculator.)" are shown, not spoken
         if self.speech is not None:
-            self.speech.wait()  # don't listen while Seal is still talking, or it hears itself
+            with self._muted():
+                self.speech.wait()  # don't listen while Seal is still talking, or it hears itself
 
     def show_inline(self, text: str) -> None:
         print(text, end="", flush=True) if self.show is print else self.show(text)
@@ -177,7 +232,11 @@ def run_voice(brain, settings, *, hands_free: bool = False) -> int:
     speech = SpeechQueue(speaker) if speaker is not None else None
     if speaker is not None:
         print(f"(Voice: {speaker.name}.)")
-    session = VoiceSession(brain, microphone.listen, transcriber, speech, clock=getattr(brain, "clock", None))
+    session = VoiceSession(brain, microphone.listen, transcriber, speech, clock=getattr(brain, "clock", None), mic=microphone)
+    for line in getattr(brain, "startup_notes", lambda: [])():
+        session.say(line)  # "While you were away: ..."
+    from app import start_reminders
+    scheduler = start_reminders(brain, session.deliver_reminder)
     try:
         if hands_free:
             waiting = ListenSettings(start_timeout=10 ** 9, max_seconds=12)
@@ -187,6 +246,8 @@ def run_voice(brain, settings, *, hands_free: bool = False) -> int:
         print("\nSeal: Goodbye.")
         return 0
     finally:
+        if scheduler is not None:
+            scheduler.stop()
         if speech is not None:
             speech.close()
         microphone.close()

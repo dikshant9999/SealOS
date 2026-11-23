@@ -10,6 +10,8 @@ from typing import Callable
 
 from core.brain import Brain, normalise_message
 from core.config import ConfigurationError, Settings, load_settings
+from core.chime import chime
+from core.scheduler import ReminderScheduler
 from core.tool_registry import Tool
 from core.logging_setup import configure_logging
 from llm.ollama_client import HealthReport, check_health
@@ -66,6 +68,26 @@ def terminal_brain() -> Brain:
     return Brain(confirm=ask_permission)
 
 
+def start_reminders(brain, deliver):
+    """Start the clock-watcher that fires reminders (a thread that sleeps until the next one is due). None if the brain has none."""
+    store, clock = getattr(brain, "reminders", None), getattr(brain, "clock", None)
+    if store is None or clock is None:
+        return None
+    scheduler = ReminderScheduler(store, clock, deliver)
+    scheduler.start()
+    return scheduler
+
+
+def print_reminder(brain):
+    """A deliverer for text mode: a chime, then the reminder on its own lines, and the prompt again."""
+    def deliver(reminder) -> None:
+        chime()
+        print(f"\n\nSeal: {brain.reminder_text(reminder)}", flush=True)
+        brain.reminder_flow.after_fire([reminder])
+        print("\nYou: ", end="", flush=True)
+    return deliver
+
+
 USAGE = """Usage: python app.py [--voice [--hands-free]]
   --voice        talk to Seal with the microphone: press Enter and speak (typing still works)
   --hands-free   with --voice: wait for a wake phrase such as "hey seal" instead of Enter"""
@@ -112,11 +134,14 @@ def main(argv: list[str] | tuple[str, ...] = (), *, brain_factory: Callable[[], 
     print("=" * 40)
     print("SealOS v0.3")
     print("=" * 40)
-    if note := getattr(brain, "pending_note", lambda: None)():
-        print(f"\nSeal: {note}")
     if "--voice" in options:
         from voice.session import run_voice
         return run_voice(brain, settings, hands_free="--hands-free" in options)
+    for line in getattr(brain, "startup_notes", lambda: [])():
+        print(f"\nSeal: {line}")  # "While you were away: ..."
+    if note := getattr(brain, "pending_note", lambda: None)():
+        print(f"\nSeal: {note}")
+    scheduler = start_reminders(brain, print_reminder(brain))
     try:
         while True:
             try:
@@ -130,10 +155,15 @@ def main(argv: list[str] | tuple[str, ...] = (), *, brain_factory: Callable[[], 
             if message.lower() in {"exit", "quit"}:
                 print("\nSeal: Goodbye.")
                 return 0
+            for line in getattr(brain, "proactive_lines", lambda: [])():  # check-in, battery warning, offers (never in quiet hours)
+                print(f"\nSeal: {line}")
             print_reply(brain, message)
     except KeyboardInterrupt:
         print("\nSeal: Goodbye.")
         return 0
+    finally:
+        if scheduler is not None:
+            scheduler.stop()
 
 
 if __name__ == "__main__":

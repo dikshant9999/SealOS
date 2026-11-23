@@ -51,11 +51,11 @@ def test_non_maths_is_not_sent_to_the_calculator(message):
 
 
 @pytest.mark.parametrize("message, intent", [
-    ("start a 5 minute timer", "timer_set"), ("remind me in 10 minutes to check the oven", "timer_set"),
+    ("start a 5 minute timer", "timer_set"), ("remind me in 10 minutes to check the oven", "reminder_set"),
     ("set a timer for 1 hour 30 minutes", "timer_set"), ("how long is left", "timer_status"),
     ("is the timer done", "timer_status"), ("how much time is left on the timer", "timer_status"),
-    ("cancel my timer", "timer_cancel"), ("set an alarm for 7am", "alarm_unsupported"),
-    ("remind me at 6pm to call mom", "alarm_unsupported"), ("what day is today", "clock_date"),
+    ("cancel my timer", "timer_cancel"), ("set an alarm for 7am", "reminder_set"),
+    ("remind me at 6pm to call mom", "reminder_set"), ("what day is today", "clock_date"),
     ("what's the date today", "clock_date"), ("what's the time in Tokyo", "world_time_unsupported"),
     ("what time is it", "clock_time"), ("what is the time now", "clock_time"),
     ("time to go", "llm"), ("what is a timer", "llm"), ("how much time has passed", "stopwatch_elapsed"),
@@ -64,15 +64,17 @@ def test_timer_alarm_and_clock_phrasing(message, intent):
     assert detect_intent(message) == intent
 
 
-def test_reminder_in_minutes_starts_a_real_timer():
+def test_a_reminder_in_minutes_is_a_real_stored_reminder_not_a_timer():
     brain = quiet(generator=lambda _: pytest.fail("no model"))
-    assert brain.chat("remind me in 10 minutes to check the oven").startswith("Timer started for 10 minutes")
-    assert brain.timers.status() is not None
+    reply = brain.chat("remind me in 10 minutes to check the oven")
+    assert "check the oven" in reply and brain.timers.status() is None  # reminders replaced the old "can't set reminders" path
+    assert [item.text for item in brain.reminders.all()] == ["check the oven"]
 
 
-def test_alarms_are_declined_honestly_instead_of_pretending():
-    reply = quiet(generator=lambda _: pytest.fail("the model must not claim to set an alarm")).chat("set an alarm for 7am")
-    assert reply.startswith("I can't set alarms")
+def test_alarms_are_real_reminders_now_not_declined():
+    brain = quiet(generator=lambda _: pytest.fail("the model must not claim to set an alarm"))
+    reply = brain.chat("set an alarm for 7am")
+    assert "can't set alarms" not in reply and brain.reminders.all()[0].kind == "alarm"
 
 
 def test_world_time_is_declined_honestly():

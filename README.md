@@ -2,7 +2,7 @@
 
 SealOS is a local-first, privacy-first personal AI assistant. The long-term goal is a persistent AI companion that remembers what matters, understands context, uses tools, and eventually lives inside a small physical speaker — while the user stays in control of what it knows and does.
 
-> **Status:** early development. SealOS currently runs as a terminal chat app; the core is interface-independent so a desktop app or the speaker device can replace the terminal later. The project is finishing **Phase 1 — Foundation**: making the base reliable, safe and private before adding bigger features. Voice, vision, hardware and automation are planned, not built.
+> **Status:** early development. SealOS currently runs as a terminal chat app; the core is interface-independent so a desktop app or the speaker device can replace the terminal later. The project is finishing **Phase 1 — Foundation**: making the base reliable, safe and private before adding bigger features. Hardware and automation are planned, not built.
 
 ---
 
@@ -17,6 +17,8 @@ SealOS is a local-first, privacy-first personal AI assistant. The long-term goal
 - **Plans and checks hard questions:** for multi-step questions Seal first plans the steps, then answers (using the calculator for any maths), then checks its own answer and corrects it before replying. This is slower, so it only happens for questions that need it.
 - **The model can use the tools itself** for requests the built-in rules miss, like "split 1,240 three ways and add a 10% tip" or "set a timer for the length of a football half". It only gets the local tools above, never web search or memory, and its answers use the tools' exact results.
 - **Web search** when you ask ("search for…", "look up…", "latest news on…") and when Seal isn't sure it knows something, without asking you each time (set `web_search = "ask"` in `tool_permissions` to be asked first). Only the search words are sent, results are treated as untrusted, numbers that aren't in the results are left out of the answer, and web search can be switched off.
+- **Reminders and alarms** (English, Hinglish, Hindi): "remind me tomorrow at 7 am to call mom", "remind me in 2 hours to drink water", "every day at 9 pm remind me to study", "kal subah 7 baje yaad dilana ki gym jaana hai", "wake me up at 6". Seal says the exact date and time and asks yes/no before saving; if you give only a date it asks the time and suggests 9 am. "What are my reminders", "move the form reminder to Friday", "delete it" and "remind me again in 10 minutes" work too. Reminders are saved in your profile, ring on time (a chime, then spoken in voice mode or printed in text mode) and anything missed while Seal was closed is read out at the next start. A tiny timer thread does the watching; the model is never called for it.
+- **Offers and check-ins:** when a saved fact holds a future date (an exam, a birthday, a trip) Seal offers once to remind you the day before. `morning_checkin` is off by default. Seal also warns once when the battery is under 15% and not charging. None of this speaks during quiet hours.
 - **Everyday helpers:** "copy it" puts the last thing Seal said or read on the Windows clipboard; "call me sir" saves how you want to be addressed (after your yes) and Seal uses it from then on; sums work with number words ("a million plus one", "two lakh minus fifty thousand", English and Hinglish); naming a website ("search izonejobs.com for python jobs") searches that site. Phone calls and WhatsApp messages aren't built yet and are planned for the automation phase.
 - **Memory only when you ask:** say "remember that my favourite game is chess" (or in Hindi, "yaad rakhna ki ..."). Each memory records when it was saved and which message it came from. Memory commands reply in the language you use (English, Hinglish or Hindi).
 - **Learns from your corrections:** when you tell Seal an answer was wrong ("no, it was Lord's"), it offers to keep the lesson and reads it before answering similar questions. Only lessons you say yes to are kept; "what have you learned" lists them.
@@ -132,6 +134,9 @@ timezone = "Asia/Kolkata"
 | `SEALOS_WORKSPACE_DIR` | `workspace_dir` | `workspace` in your profile | The only folder the file tools (`list_files`, `read_file`) can read. They never write, and ask you before each use unless `tool_permissions` says otherwise |
 | `SEALOS_NOTICE` | `notice` | `on` | Notice things worth remembering in ordinary messages and ask you about them later ("what did you notice"). Nothing is saved until you say yes; `off` turns noticing off |
 | `SEALOS_VISION` | `vision` | `on` | `off` / `false` never uses the camera, and "camera on" can't turn it on. Saying "camera off" turns it off until "camera on", across restarts |
+| `SEALOS_REMINDER_CONFIRM` | `reminder_confirm` | `true` | Say the exact date and time and ask yes/no before saving a reminder; `false` saves it straight away |
+| `SEALOS_QUIET_HOURS` | `quiet_hours` | `23:00-07:00` | No proactive speech (check-in, battery warning, offers) in this range; reminders you set still ring. `off` disables it |
+| `SEALOS_MORNING_CHECKIN` | `morning_checkin` | off | A time such as `8:00`: at your first message or wake after it, Seal greets you with today's reminders and what is due soon |
 | `SEALOS_CAMERA_INDEX` | `camera_index` | `0` | Which camera to open (`python -m vision.camera --list`) |
 | `SEALOS_VISION_MODEL` | `vision_model` | `qwen2.5vl:7b` | Ollama model that looks at the camera picture |
 | `SEALOS_TIMEZONE` | `timezone` | system time | IANA timezone, e.g. `Asia/Kolkata` |
@@ -229,10 +234,10 @@ Folders such as `speaker/`, `automation/`, `api/`, `desktop/` and `android/` are
 2. **Brain / reasoning** ✓ complete
 3. **Tool system** ✓ complete
 4. **Memory 2.0** ✓ complete (inspect, explain, correct and forget memories; noticing; lessons; chat search)
-5. **Voice on the laptop** (in progress: laptop microphone and speakers: wake word, speech in and out, Hindi and Hinglish)
-6. **Vision on the laptop** (in progress: laptop camera: who is there, what is in front of it, reading a handwritten note; easy to switch off)
-7. Situational context (the clock, the laptop's state, and what Seal hears and sees)
-8. Proactive assistance (Seal speaks first: reminders such as "remind me on 12 October", warnings, check-ins)
+5. **Voice on the laptop** ✓ complete (laptop microphone and speakers: wake word, speech in and out, Hindi and Hinglish)
+6. **Vision on the laptop** ✓ complete (laptop camera: who is there, what is in front of it, reading a handwritten note; easy to switch off)
+7. **Situational context** (built: a small "right now" block with the time of day, battery, camera state, next reminder and time since you last spoke, plus quiet hours; still to come: what Seal hears and sees)
+8. **Proactive assistance** (built: reminders and alarms, offers from dates Seal knows, a morning check-in, a low-battery warning; more to come)
 9. Reliability and security (proving a request is really you: phone fingerprint, voice checks, safe remote commands), before Seal gets control of anything physical
 10. Physical hardware (speaker, microphones, camera with privacy shutter)
 11. Automation (fan, TV, speaker and laptop over Wi-Fi/Bluetooth, laptop power-on, email, messages and phone calls on your behalf, all with your permission)

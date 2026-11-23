@@ -24,6 +24,9 @@ from core import planner
 from core.model_tools import MAX_CALLS_PER_ROUND, MAX_TOOL_ROUNDS, ToolBox, might_need_tools
 from core.phrases import lessons_word, say, set_gender, things
 from core.prompt_builder import build_prompt, describe_now, detect_reply_style
+from core.proactive import Proactive, read_battery, situation_text
+from core.reminder_flow import ReminderFlow
+from core.reminders import FILE_NAME as REMINDERS_FILE, ReminderStore, reminder_followup
 from core.reply_cleanup import ReplyCleaner, clean_reply
 from core.router import (detect_intent, extract_search_query, face_person, is_search_request, math_expression,
                          may_need_current_information, needs_deep_thinking, say_request, search_topic)
@@ -69,6 +72,7 @@ MEMORY_TOOLS = {
 # can be turned off in tool_permissions, and every use goes in the audit log. Router intent -> the tool's action.
 CAMERA_ACTIONS = {"vision_look": "look", "vision_read": "read", "vision_photo": "photo", "face_enroll": "remember_face",
                   "face_who": "who", "face_forget": "forget_face"}
+REMINDER_INTENTS = frozenset({"reminder_set", "reminder_list", "reminder_delete", "reminder_change", "reminder_snooze"})
 VISION_INTENTS = frozenset(CAMERA_ACTIONS) | {"vision_on", "vision_off"}
 READ_ALOUD_WORDS = 120  # a longer note is read aloud in parts, asking before going on
 _READ_ON = re.compile(r"^\W*(?:(?:ok(?:ay)?|yes|haan|ha|ji)\W+)?(?:read on|keep reading|continue reading|read the rest|read more|aage padh(?:o|iye)"
@@ -116,6 +120,17 @@ def _nothing_found(query: str) -> str:
     if found:
         return f"I couldn't find anything from {found.group(1)} in my search. It may not be listed by the search engine."
     return "I couldn't find reliable web results for that right now."
+
+
+def _last_spoke_at(history: list[dict]):
+    """When the user last wrote to Seal (from the saved history), or None."""
+    for entry in reversed(history):
+        if entry.get("role") == "user" and entry.get("at"):
+            try:
+                return datetime.fromisoformat(entry["at"])
+            except ValueError:
+                return None
+    return None
 
 
 def _reading_parts(text: str, limit: int) -> tuple[str, str]:
@@ -308,7 +323,7 @@ class Brain:
                  memory_replacer=replace_memory, suggester=suggest_memories, suggestion_adder=add_suggestions,
                  suggestions_loader=load_suggestions, suggestions_saver=save_suggestions, notice: bool | None = None,
                  lesson_extractor=extract_lesson, lessons_loader=load_lessons, lesson_adder=add_lesson, lesson_forgetter=forget_lessons,
-                 archive_loader=load_history_archive, search_decider=None, vision=None, sleep=time.sleep, clipboard=None):
+                 archive_loader=load_history_archive, search_decider=None, vision=None, sleep=time.sleep, clipboard=None, reminders=None, battery_reader=None):
         self.generator = generator
         # Streaming uses the real Ollama stream only with the real generator; injected generators are
         # replayed as a single piece so tests and alternative backends behave the same way.
@@ -350,6 +365,12 @@ class Brain:
         settings = load_settings()
         self.notice_enabled = settings.notice_enabled if notice is None else notice
         self.clock = clock or SystemClock(settings.timezone)
+        self.settings = settings
+        # Reminders and alarms: kept in the user's folder, fired by the scheduler in app.py, set and changed by conversation.
+        self.reminders = reminders if reminders is not None else ReminderStore(settings.user_dir / REMINDERS_FILE, self.clock)
+        self.reminder_flow = ReminderFlow(self)
+        self.battery_reader = battery_reader or read_battery  # (percent, charging) or None; a fake in tests
+        self.proactive = Proactive(self)
         self.stopwatch = stopwatch or Stopwatch()
         self.timers = timers or TimerManager()
         # confirm(tool, arguments) asks the user before a tool whose permission is "ask" runs.
@@ -370,6 +391,10 @@ class Brain:
         self._camera_turn = ([], False, None)  # history, whether it can be saved, and on_status while the camera tool runs
         self._register_camera_tool()
         self._read_text = ""
+        self.toolbox.register(Tool(
+            "reminders", "Set, list, move, delete and snooze reminders and alarms.", lambda arguments: arguments["action"],
+            {"action": {"type": "string"}, "message": {"type": "string", "maxLength": 4000}}, ("action", "message"),
+            offered_to_model=False, risk="change", action=lambda arguments: "change your reminders", label="reminder"))
         self._copyable = ""  # the last thing Seal read or said, for "copy it"
         self.toolbox.register(Tool("copy", "Copy the last thing Seal read or said to the clipboard.", self._copy_to_clipboard,
                                    offered_to_model=False, risk="change", action=lambda _arguments: "copy that to the clipboard",
@@ -707,8 +732,6 @@ class Brain:
                 return self.toolbox.call("copy", requested_by_user=True)
             except ToolNotAllowedError as error:
                 return error.user_message
-        if intent == "alarm_unsupported":
-            return "I can't set alarms or reminders for a specific time yet. I can run a countdown timer, like: set a timer for 10 minutes."
         if intent == "world_time_unsupported":
             return self._world_time(message)
         if intent not in INTENT_TOOLS:
@@ -828,6 +851,12 @@ class Brain:
     def _say(self, key: str, **values) -> str:
         return say(key, self._style, **values)
 
+    def _ask_question(self, what: str, question: str) -> bool | None:
+        """Ask a yes/no question that is already worded ("Remind you on ...?"). None when there is no way to ask."""
+        if self.confirm is None:
+            return None
+        return bool(self.confirm(_MEMORY_QUESTION, {"what": what, "question": question}))
+
     def _ask(self, what: str, question_key: str | None = None, **values) -> bool:
         """Ask a yes/no question about memory. ``what`` words it in English ("Seal wants to <what>. Allow?");
         for Hindi and Hinglish messages the question in that style goes along as "question"."""
@@ -903,6 +932,27 @@ class Brain:
             threading.Thread(target=work, name="seal-notice", daemon=True).start()
         else:
             work()
+
+    def proactive_lines(self) -> list[str]:
+        """What Seal says before answering the next message: the morning check-in, a low-battery warning, an offer to remind you
+        of a date. Nothing during quiet hours. Cheap: no model is called."""
+        try:
+            return self.proactive.lines(self.clock.now())
+        except Exception:
+            logger.error("Could not work out proactive lines.", exc_info=True)
+            return []
+
+    def startup_notes(self) -> list[str]:
+        """Lines to say when Seal starts: reminders that came due while it was closed ("While you were away: ...")."""
+        try:
+            return self.reminder_flow.away_lines()
+        except Exception:
+            logger.error("Could not check for missed reminders.", exc_info=True)
+            return []
+
+    def reminder_text(self, reminder) -> str:
+        """What to say or print when a reminder fires."""
+        return self.reminder_flow.fire_text(reminder)
 
     def pending_note(self) -> str | None:
         """A line about things Seal noticed and wants to ask about, or None."""
@@ -1230,7 +1280,12 @@ class Brain:
         if not _has_words(message):
             return ChatResult(NOT_CAUGHT_REPLY)  # only punctuation or symbols: nothing to answer, nothing to save
         offered_before, self._offered = self._offered, False  # was Seal's last answer an offer of details?
+        self.reminder_flow.new_turn()
         intent = detect_intent(message)
+        if self.reminder_flow.pending is not None and re.fullmatch(r"\W*\d{1,2}(?::\d{2})?\W*", message):
+            intent = "llm"  # "9" answering "what time?" is not a sum
+        if intent == "llm" and self.reminder_flow.focus and (followup := reminder_followup(message)):
+            intent = followup  # "delete it" right after a reminder was set, listed or rang
         if intent == "face_who" and _WHO_AM_I.search(message.lower()) and not (self.vision.enabled and self.vision.store.names()):
             intent = "llm"  # no face to recognise: "who am I" is answered from what Seal knows about the user
         self._style = detect_reply_style(message) if not self.reply_language else (
@@ -1271,6 +1326,12 @@ class Brain:
         if reading_rest and (_READ_ON.match(message) or spoken.is_follow_up(message) or spoken.is_yes(message)):
             self._reading_rest = reading_rest
             return self._read_on(message, history, history_available)
+        if self.proactive.pending_offer is not None and (offer_reply := self.proactive.answer_offer(message, self.clock.now())):
+            return self._record_exchange(message, offer_reply, history, history_available, intent="offer")
+        if self.reminder_flow.pending is not None and (answered := self.reminder_flow.answer_pending(message, history, history_available)):
+            return answered
+        if intent in REMINDER_INTENTS:
+            return self.reminder_flow.command(intent, message, history, history_available)
         if intent in VISION_INTENTS:
             return self._vision_turn(intent, message, history, history_available, on_status)
         if intent in MEMORY_TOOLS:
@@ -1380,9 +1441,15 @@ class Brain:
         # A yes to "Want the details?" may be misheard ("give me the deals"): the model is told what it meant.
         prompt_message = (ACCEPTED_OFFER_MESSAGE if follow_up and offered_before and not spoken.is_plain_follow_up(message) else message)
 
+        try:
+            situation = situation_text(self, self.clock.now(), _last_spoke_at(history))  # cheap: no model, one battery read
+        except Exception:
+            logger.warning("Could not build the situation block.", exc_info=True)
+            situation = None
+
         def build(web: str | None) -> list[dict]:
             built = build_prompt(relevant_memory, context, prompt_message, web, self.reply_language, noted, lessons, past_chats, now,
-                                 self.seal_gender, self.spoken, long_answer, self.vision.enabled, self._address_name())
+                                 self.seal_gender, self.spoken, long_answer, self.vision.enabled, self._address_name(), situation)
             if follow_up:
                 built[0] = {**built[0], "content": built[0]["content"] + MORE_DETAIL_NOTE}
             if web and names_only_a_site(message):

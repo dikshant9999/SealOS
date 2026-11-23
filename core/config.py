@@ -56,7 +56,11 @@ CONFIG_FILE_KEYS = {
     "vision": "SEALOS_VISION",
     "camera_index": "SEALOS_CAMERA_INDEX",
     "vision_model": "SEALOS_VISION_MODEL",
+    "quiet_hours": "SEALOS_QUIET_HOURS",
+    "morning_checkin": "SEALOS_MORNING_CHECKIN",
+    "reminder_confirm": "SEALOS_REMINDER_CONFIRM",
 }
+DEFAULT_QUIET_HOURS = (23 * 60, 7 * 60)  # minutes after midnight: 23:00 to 07:00
 DEFAULT_WAKE_PHRASES = ("hey seal", "wake up seal", "seal wake up", "i'm home seal", "daddy's home seal")
 DEFAULT_VISION_MODEL = "qwen2.5vl:7b"
 VOICE_ENGINES = ("auto", "kokoro", "piper", "windows", "off")
@@ -108,6 +112,10 @@ class Settings:
     camera_index: int = 0  # which camera OpenCV opens (python -m vision.camera --list)
     vision_model: str = DEFAULT_VISION_MODEL  # Ollama model that looks at the camera picture
     vision_dir: Path | None = None  # face model files; None: <data_dir>/vision
+    # Reminders and proactive help (Phase 7 and 8). See sealos.example.toml.
+    quiet_hours: tuple[int, int] | None = DEFAULT_QUIET_HOURS  # (start, end) in minutes after midnight; no proactive speech then
+    morning_checkin: int | None = None  # minutes after midnight; None: no morning check-in
+    reminder_confirm: bool = True  # say the exact date and time and ask yes/no before saving a reminder
 
 
 def _validate_user_id(user_id: str, users_dir: Path) -> str:
@@ -294,6 +302,31 @@ def _camera_index(environment: Mapping[str, str]) -> int:
     return int(raw)
 
 
+def _quiet_hours(environment: Mapping[str, str]) -> tuple[int, int] | None:
+    from core.when import parse_clock_setting
+    raw = environment.get("SEALOS_QUIET_HOURS", "").strip()
+    if not raw:
+        return DEFAULT_QUIET_HOURS
+    if raw.lower() in {"off", "none", "false", "no", "never"}:
+        return None
+    parts = [part for part in re.split(r"\s*(?:-|to|–)\s*", raw.lower()) if part]
+    times = [parse_clock_setting(part) for part in parts]
+    if len(times) != 2 or None in times or times[0] == times[1]:
+        raise ConfigurationError("SEALOS_QUIET_HOURS must look like 23:00-07:00 (or off).")
+    return times[0], times[1]
+
+
+def _morning_checkin(environment: Mapping[str, str]) -> int | None:
+    from core.when import parse_clock_setting
+    raw = environment.get("SEALOS_MORNING_CHECKIN", "").strip()
+    if not raw or raw.lower() in {"off", "none", "false", "no", "never"}:
+        return None
+    minutes = parse_clock_setting(raw)
+    if minutes is None:
+        raise ConfigurationError("SEALOS_MORNING_CHECKIN must be a time such as 8:00 (or off).")
+    return minutes
+
+
 def _think_mode(environment: Mapping[str, str]) -> str:
     return _auto_on_off(environment, "SEALOS_THINK")
 
@@ -392,4 +425,7 @@ def load_settings(*, base_dir: Path | None = None, environ: Mapping[str, str] | 
         camera_index=_camera_index(environment),
         vision_model=_name(environment, "SEALOS_VISION_MODEL") or DEFAULT_VISION_MODEL,
         vision_dir=data_dir / "vision",
+        quiet_hours=_quiet_hours(environment),
+        morning_checkin=_morning_checkin(environment),
+        reminder_confirm=_switch(environment, "SEALOS_REMINDER_CONFIRM", True),
     )

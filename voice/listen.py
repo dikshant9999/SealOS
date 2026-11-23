@@ -29,11 +29,21 @@ def level(frame) -> float:
     return float(np.sqrt(np.mean(np.square(frame, dtype=np.float64)))) if len(frame) else 0.0
 
 
-def record_utterance(frames: Iterable, settings: ListenSettings = ListenSettings(), noise: float | None = None):
+def record_utterance(frames: Iterable, settings: ListenSettings = ListenSettings(), noise: float | None = None, on_speech=None):
     """Audio of one spoken utterance from ``frames`` (float32 arrays), or None if nothing was said.
 
     ``noise`` is the room's background level; if not given, the first few frames are taken as background.
+    ``on_speech(True)`` is called when someone starts speaking and ``on_speech(False)`` when the recording is over, so another
+    thread can wait for the speaker to finish (a reminder is said after you stop talking, never over you).
     """
+    try:
+        return _record(frames, settings, noise, on_speech)
+    finally:
+        if on_speech is not None:
+            on_speech(False)
+
+
+def _record(frames: Iterable, settings: ListenSettings, noise: float | None, on_speech):
     import numpy as np
     frames = iter(frames)
     if noise is None:
@@ -57,6 +67,8 @@ def record_utterance(frames: Iterable, settings: ListenSettings = ListenSettings
             if loud:
                 recorded = list(pre_roll)
                 speech = 1
+                if on_speech is not None:
+                    on_speech(True)
             else:
                 waited += 1
                 if waited >= settings.start_timeout * per_second:
@@ -81,11 +93,30 @@ class Microphone:
     def __init__(self, device=None):
         import queue
         import sounddevice as sd
+        import threading
         self._queue: queue.Queue = queue.Queue()
+        self._muted = threading.Event()  # set while Seal speaks: frames are thrown away instead of queued
+        self.user_speaking = False  # true from the first spoken sound of an utterance until it has been recorded
         self._stream = sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", device=device,
-                                      blocksize=int(SAMPLE_RATE * FRAME_SECONDS),
-                                      callback=lambda data, _frames, _time, _status: self._queue.put(data[:, 0].copy()))
+                                      blocksize=int(SAMPLE_RATE * FRAME_SECONDS), callback=self._on_audio)
         self._stream.start()
+
+    def _on_audio(self, data, _frames, _time, _status) -> None:
+        if not self._muted.is_set():
+            self._queue.put(data[:, 0].copy())
+
+    def _set_speaking(self, value: bool) -> None:
+        self.user_speaking = value
+
+    def mute(self) -> None:
+        """Stop hearing while Seal speaks (its own voice is thrown away, not recorded)."""
+        self._muted.set()
+        self.drain()
+
+    def unmute(self) -> None:
+        """Hear again; anything captured while muted is discarded."""
+        self.drain()
+        self._muted.clear()
 
     def frames(self) -> Iterator:
         while True:
@@ -101,7 +132,7 @@ class Microphone:
 
     def listen(self, settings: ListenSettings = ListenSettings()):
         self.drain()
-        return record_utterance(self.frames(), settings)
+        return record_utterance(self.frames(), settings, on_speech=self._set_speaking)
 
     def close(self) -> None:
         self._stream.stop()

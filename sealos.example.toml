@@ -129,3 +129,19 @@
 
 # Ollama model that looks at the picture (must be installed: ollama pull <model>).
 # vision_model = "qwen2.5vl:7b"
+
+# --- Reminders and proactive help (Phase 7 and 8) ---
+# Reminders and alarms ("remind me tomorrow at 7 am to call mom", "every day at 9 pm remind me to study", "wake me up at 6")
+# are saved in your profile folder and fire on time while Seal is running; ones missed while it was closed are read out at
+# the next start. A small timer thread watches the clock; the language model is not used for any of it.
+
+# Say the exact date and time and ask yes/no before saving a reminder. false = save it and just say what was set.
+# reminder_confirm = true
+
+# No proactive speech (check-in, battery warning, offers) between these times. Reminders you set yourself still ring.
+# "off" turns quiet hours off.
+# quiet_hours = "23:00-07:00"
+
+# A short good-morning with today's reminders and what is due soon, at your first message or wake after this time.
+# Off by default; use "off" or leave it out to keep it off.
+# morning_checkin = "8:00"

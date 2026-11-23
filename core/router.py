@@ -5,6 +5,7 @@ import re
 from core.assistant_requests import call_me_name, is_copy_request, site_query, unsupported_action
 from core.chat_search import is_chat_search
 from core.number_words import words_to_digits
+from core.reminders import reminder_command
 
 # Web search is used only when the user explicitly asks for it, so personal messages stay local.
 _SEARCH_COMMAND = re.compile(
@@ -469,8 +470,8 @@ def detect_intent(message: str) -> str:
         return f"{action}_unsupported"
     if _ARITHMETIC.fullmatch(text) or math_expression(text):
         return "calculator"
-    if _ALARM.search(text):
-        return "alarm_unsupported"
+    if command := reminder_command(message):  # reminders and alarms, before timers: "remind me in 2 hours to drink water"
+        return command
     if re.search(r"\b(cancel|stop|clear|reset|end) (the |my )?timer\b", text):
         return "timer_cancel"
     if _TIMER_STATUS.search(text):
