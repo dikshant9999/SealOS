@@ -157,7 +157,20 @@ def _needless_offer(text: str, complete: bool) -> tuple[int | None, bool]:
     return (ends[0] if is_offer(second) else None), False
 
 
-def shorten(text: str, style: str | None = None, long_answer: bool = False) -> str:
+_ASKING = re.compile(
+    r"^\W*(?:what|why|how|who|whom|whose|when|where|which|explain|tell|describe|define|compare|list|name|give|show|teach|"
+    r"kya|kaise|kyun|kyon|kaun|kab|kahan|kitna|kitne|samjhao|batao|bataiye|क्या|कैसे|क्यों|कौन|कब|कहाँ|कितना|समझाओ|बताओ|बताइए)\b", re.IGNORECASE)
+
+
+def offer_allowed(message: str) -> bool:
+    """Whether "Want the details?" can follow the answer to this message: only a real question or request for information
+    ("how does a fridge work?"), never "I asked.", "ok", a thank-you or a remark. The user's message decides, not the reply, so
+    it holds in any language and for any wording the model chooses."""
+    words = re.findall(r"[^\W_]+", message)
+    return len(words) >= 3 and ("?" in message or "؟" in message or bool(_ASKING.match(message.strip())))
+
+
+def shorten(text: str, style: str | None = None, long_answer: bool = False, allow_offer: bool = True) -> str:
     """The first two sentences of a spoken reply (three if very short), with a short offer of the rest.
     With ``long_answer`` the reply is only kept within about 120 words, at a sentence end."""
     if not long_answer:
@@ -167,15 +180,15 @@ def shorten(text: str, style: str | None = None, long_answer: bool = False) -> s
     cut = _cut_point(text, long_answer)
     if cut is None:
         return text
-    return text[:cut].rstrip() if long_answer else with_offer(text[:cut], style)
+    return text[:cut].rstrip() if (long_answer or not allow_offer) else with_offer(text[:cut], style)
 
 
 class SpokenTrimmer:
     """Passes streamed text on to ``emit`` until the short answer is complete; ``done`` is then true and the caller should
     stop generating. The offer of more detail is added at the cut."""
 
-    def __init__(self, emit, style: str | None = None, long_answer: bool = False):
-        self.emit, self.style, self.long_answer = emit, style, long_answer
+    def __init__(self, emit, style: str | None = None, long_answer: bool = False, allow_offer: bool = True):
+        self.emit, self.style, self.long_answer, self.allow_offer = emit, style, long_answer, allow_offer
         self.done = False
         self.offered = False  # the answer ended with "Want the details?" (added here, or said by the model)
         self._full, self._sent = "", 0
@@ -198,7 +211,7 @@ class SpokenTrimmer:
             self.done = True
             tail = self._full[self._sent:cut]
             kept = self._full[:cut]
-            offer = "" if (self.long_answer or is_offer(kept) or len(kept.split()) < OFFER_MIN_WORDS
+            offer = "" if (self.long_answer or not self.allow_offer or is_offer(kept) or len(kept.split()) < OFFER_MIN_WORDS
                            or not worth_offering(kept)) else " " + offer_for(self.style)
             self.emit(tail.rstrip() + offer)
             self.offered = bool(offer) or is_offer(kept)

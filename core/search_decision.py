@@ -116,6 +116,13 @@ def is_unclear_fragment(message: str) -> bool:
     return detect_intent(text) == "llm"
 
 
+def is_chat(message: str) -> bool:
+    """Small talk, an opinion, a remark about the user or a question about Seal: there are no "details" to offer after it."""
+    text = message.strip()
+    return bool(_SMALL_TALK.match(text) or _OPINION.search(text) or _STATEMENT_ABOUT_SELF.match(text) or _ABOUT_SEAL.search(text)
+                or asks_about_user(text))
+
+
 def worth_deciding(message: str) -> bool:
     """A message that could be a factual question or request about the outside world. Small talk, opinions, statements
     about the user and questions about the user's own details or about Seal itself are skipped (maths, timers, memory commands and the like

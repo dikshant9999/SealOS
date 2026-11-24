@@ -118,7 +118,7 @@ def test_the_prompt_stays_masculine_by_default():
 SAMPLE_VALUES = dict(facts="x", name="n", value="v", old="o", items="i", count=2, things="things", lessons="l",
                      lesson="l", topic="t", period="p", when="w", date="d", message="m", noticed="",
                      reason="r", who="w", whose="w's", people="p", text="t", task="k", what="x", time="t", repeat="r",
-                     percent=10, noun="reminders")
+                     percent=10, noun="reminders", duration="d")
 
 
 @pytest.mark.parametrize("gender", ["male", "female"])

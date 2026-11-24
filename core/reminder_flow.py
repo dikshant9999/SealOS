@@ -11,7 +11,8 @@ from datetime import date, datetime, time, timedelta
 from core import spoken
 from core.number_words import words_to_digits
 from core.phrases import say
-from core.reminders import Reminder, is_alarm_request, reminder_task, second_person
+from commands.time_tools import format_duration
+from core.reminders import Reminder, indirect_reminder, is_alarm_request, reminder_task, second_person
 from core.text_match import stem
 from core.tool_registry import ToolNotAllowedError
 from core.when import (When, clock_text, describe, describe_day, parse_when, repeat_label, resolve)
@@ -41,6 +42,7 @@ class ReminderFlow:
     def __init__(self, brain):
         self.brain = brain
         self.pending: Pending | None = None
+        self.pending_offer: tuple | None = None  # (task, when, due) of a reminder Seal offered after an indirect request
         self.focus = 0
         self.last_id: str | None = None
 
@@ -82,7 +84,7 @@ class ReminderFlow:
         except ToolNotAllowedError as error:
             return self.brain._record_exchange(message, error.user_message, history, available, intent=intent)
         handler = {"reminder_set": self.set, "reminder_list": self.show_list, "reminder_delete": self.delete,
-                   "reminder_change": self.change, "reminder_snooze": self.snooze}[intent]
+                   "reminder_change": self.change, "reminder_snooze": self.snooze, "reminder_offer": self.offer}[intent]
         reply = handler(message)
         return self._record(message, reply, history, available, intent)
 
@@ -113,6 +115,42 @@ class ReminderFlow:
         else:
             reply = self._schedule(pending.text, merged, pending.kind)
         return self._record(message, reply, history, available, "reminder_set")
+
+    # ------------------------------------------------------------ offering ("Can we do stand-up after one minute?")
+    def offer(self, message: str) -> str:
+        """An indirect request with a time in it becomes an offer: "Want me to remind you to stand up in 1 minute?"."""
+        now = self.now()
+        task = indirect_reminder(message, now) or ""
+        when = parse_when(message, now)
+        due, missing = resolve(when, now)
+        style = self.brain._style
+        if due is None:
+            self.pending = Pending(task, when, "reminder")
+            return self._say("reminder_ask_time", when=describe_day(when.day, style)) if when.day else self._say("reminder_ask_when")
+        self.pending_offer = (task, when, due)
+        if when.delta is not None:
+            how = self._say("when_in", duration=format_duration(when.delta.total_seconds()))
+        else:
+            how = self._say("when_at", time=describe(due, now, style))
+        return self._say("offer_reminder_now", task=task, when=how)
+
+    def answer_offer(self, message: str, history, available):
+        """The reply to that offer: a yes saves the reminder (the time counted from the yes), a no drops it."""
+        offer, self.pending_offer = self.pending_offer, None
+        if offer is None:
+            return None
+        answer = spoken.yes_no(message)
+        if answer is None:
+            return None  # something else was said: the offer lapses
+        if not answer:
+            return self._record(message, self._say("reminder_declined"), history, available, "reminder_offer")
+        task, when, due = offer
+        now = self.now()
+        if when.delta is not None or due <= now:
+            due = now + (when.delta or timedelta(minutes=SNOOZE_MINUTES))
+        reminder = self.store.add(task, due, style=self.brain._style)
+        self._focus(reminder.id)
+        return self._record(message, self._say("reminder_saved"), history, available, "reminder_offer")
 
     # ------------------------------------------------------------ setting
     def set(self, message: str) -> str:

@@ -56,11 +56,27 @@ _SMALL = {"a": 1, "an": 1, "one": 1, "ek": 1, "two": 2, "do": 2, "three": 3, "te
           "half": 0.5, "aadha": 0.5, "aadhe": 0.5, "dedh": 1.5, "dhai": 2.5}
 _UNIT_SECONDS = {"second": 1, "sec": 1, "minute": 60, "min": 60, "hour": 3600, "hr": 3600, "ghante": 3600, "ghanta": 3600,
                  "ghantey": 3600, "day": 86400, "din": 86400, "week": 604800, "hafte": 604800, "hafta": 604800}
-_NUMBER = r"\d+(?:\.\d+)?|a|an|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|half an?|half|an? half|ek|do|teen|char|paanch|das|aadha|aadhe|dedh|dhai"
+_SMALL.update({"eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19,
+               "forty": 40, "fifty": 50, "sixty": 60, "chaar": 4, "panch": 5, "chhe": 6, "chhah": 6, "saat": 7, "aath": 8, "nau": 9,
+               "bees": 20, "tees": 30, "chalis": 40, "pachas": 50, "saath": 60})
+_COMPOUND = r"(?:twenty|thirty|forty|fifty)[ -](?:one|two|three|four|five|six|seven|eight|nine)"  # "forty five"
+_NUMBER = r"\d+(?:\.\d+)?|half an?|an? half|" + _COMPOUND + "|" + "|".join(sorted(_SMALL, key=len, reverse=True))
+
+# Hindi numbers written in Latin letters, 1 to 59 (for "teen baj ke teis minute" = 3:23).
+_HI_NUM = {}
+for _value, _words in enumerate("""ek do teen chaar|char paanch|panch chhe|chhah|che saat aath nau das gyarah barah terah chaudah pandrah solah satrah
+atharah unnis|unnees bees ikkis baais|bais teis|teyis|tayis chaubis pachis chhabbis sattais atthais untis tees ikatis battis tentis chautis
+paintis chhattis saintis adtis untalis chalis ikatalis bayalis taintalis chauvalis paintalis chhiyalis saintalis adtalis unchas pachas ikyavan
+bavan trepan chauvan pachpan chhappan satavan athavan unsath""".split(), 1):
+    for _word in _words.split("|"):
+        _HI_NUM[_word] = _value
+_HI_WORDS = "|".join(sorted(_HI_NUM, key=len, reverse=True))
+_HI_HOURS = "|".join(word for word in sorted(_HI_NUM, key=len, reverse=True) if _HI_NUM[word] <= 12)
 _UNITS = r"seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|ghante|ghanta|ghantey|din|hafte|hafta"
 _RELATIVE = re.compile(rf"\b(?:in\s+)?(?P<n>{_NUMBER})\s*(?P<u>{_UNITS})\b\s*(?:from now|later|mein|me|baad|ke baad|bad)?", re.IGNORECASE)
-_RELATIVE_NEEDS_IN = re.compile(rf"\bin\s+(?P<n>{_NUMBER})\s*(?P<u>{_UNITS})\b(?:\s+from now)?", re.IGNORECASE)
-_RELATIVE_HINGLISH = re.compile(rf"\b(?P<n>{_NUMBER})\s*(?P<u>{_UNITS})\s*(?:mein|me|baad|ke baad|bad)\b", re.IGNORECASE)
+_RELATIVE_NEEDS_IN = re.compile(rf"\b(?:in|after|within)\s+(?P<n>{_NUMBER})\s*(?P<u>{_UNITS})\b(?:\s+from now)?", re.IGNORECASE)
+_RELATIVE_HINGLISH = re.compile(rf"\b(?P<n>{_NUMBER})\s*(?P<u>{_UNITS})\s*(?:mein|me|baad|ke baad|bad|later|from now)\b", re.IGNORECASE)
+_FOLLOWING = re.compile(rf"\s*(?:and\s+)?(?P<n>{_NUMBER})\s*(?P<u>{_UNITS})\b", re.IGNORECASE)
 _HALF_HOUR = re.compile(r"\b(?:in\s+)?(?:half an hour|an hour and a half|half hour)\b(?:\s+from now)?(?:\s*(?:baad|mein|me|later)\b)?", re.IGNORECASE)
 
 _REPEAT = re.compile(
@@ -80,9 +96,12 @@ _NUMERIC_DATE = re.compile(r"\b(?:on\s+)?(?P<d>\d{1,2})[/-](?P<m>\d{1,2})(?:[/-]
 _ISO_DATE = re.compile(r"\b(?P<y>20\d\d)-(?P<m>\d{2})-(?P<d>\d{2})\b")
 _WEEKDAY = re.compile(rf"\b(?:(?P<mod>next|this|coming|on)\s+)?(?P<w>{_WEEKDAY_NAMES})\b", re.IGNORECASE)
 
-_MERIDIEM = re.compile(r"\b(?:at\s+|by\s+|around\s+)?(?P<h>\d{1,2})(?:[:.](?P<m>[0-5]\d))?\s*(?P<ap>am|pm)\b", re.IGNORECASE)
+_MERIDIEM = re.compile(r"\b(?:at\s+|by\s+|around\s+)?(?P<h>\d{1,2})(?:(?:[:.]|\s*,\s*|\s+)(?P<m>[0-5]\d))?\s*(?P<ap>am|pm)\b", re.IGNORECASE)
+_DOT_CLOCK = re.compile(r"\b(?:at\s+)?(?P<h>\d{1,2})\.(?P<m>[0-5]\d)\b(?![\d%])")
+_HINDI_MINUTES = re.compile(rf"\b(?P<h>\d{{1,2}}|{_HI_HOURS})\s*baj(?:e|ke|kar)?\s*(?:ke\s+|kar\s+)?(?P<m>\d{{1,2}}|{_HI_WORDS})\s*(?:minute|min|mint)s?\b", re.IGNORECASE)
+_SAADE = re.compile(rf"\b(?P<pre>saade|sava|paune)\s+(?P<h>\d{{1,2}}|{_HI_HOURS})\b", re.IGNORECASE)
 _CLOCK24 = re.compile(r"\b(?:at\s+|by\s+)?(?P<h>[01]?\d|2[0-3]):(?P<m>[0-5]\d)\b")
-_BAJE = re.compile(r"\b(?P<pre>saade|sava|paune)?\s*(?P<h>\d{1,2}|ek|do|teen|char|chaar|paanch|panch|chhe|chhah|saat|aath|nau|das|gyarah|barah)\s*baje\b", re.IGNORECASE)
+_BAJE = re.compile(rf"\b(?P<pre>saade|sava|paune)?\s*(?P<h>\d{{1,2}}|{_HI_HOURS})\s*baje\b", re.IGNORECASE)
 _DEDH = re.compile(r"\b(?P<w>dedh|dhai)\s*baje\b", re.IGNORECASE)
 _AT_HOUR = re.compile(r"\b(?:at|by|around)\s+(?P<h>\d{1,2})\b(?![:\d])(?!\s*(?:st|nd|rd|th)\b)(?!\s*(?:" + _MONTH_NAMES + r")\b)", re.IGNORECASE)
 _NOON = re.compile(r"\b(?:at\s+)?(?P<w>noon|midday|midnight)\b", re.IGNORECASE)
@@ -106,6 +125,8 @@ def _number(token: str) -> float:
     token = token.lower().strip()
     if token in {"half an", "half a", "half", "a half", "an half"}:
         return 0.5
+    if re.fullmatch(_COMPOUND, token):
+        return float(sum(_SMALL[part] for part in re.split(r"[ -]", token)))
     return float(token) if re.fullmatch(r"\d+(?:\.\d+)?", token) else float(_SMALL.get(token, 1))
 
 
@@ -164,11 +185,15 @@ def parse_when(message: str, now: datetime) -> When:
     if relative:
         delta, text = timedelta(minutes=30), _cut(text, relative)
     else:
-        relative = _RELATIVE_NEEDS_IN.search(text) or _RELATIVE_HINGLISH.search(text)
-        if relative:
+        while relative := (_RELATIVE_NEEDS_IN.search(text) or _RELATIVE_HINGLISH.search(text)):  # "1 hour and 30 minutes" adds up
             unit = re.sub(r"s$", "", relative.group("u").lower()) if relative.group("u").lower() not in {"ghante", "ghanta", "ghantey"} else "ghante"
-            delta = timedelta(seconds=_number(relative.group("n")) * _UNIT_SECONDS.get(unit, _UNIT_SECONDS.get(unit.rstrip("s"), 60)))
+            part = timedelta(seconds=_number(relative.group("n")) * _UNIT_SECONDS.get(unit, _UNIT_SECONDS.get(unit.rstrip("s"), 60)))
+            delta = (delta or timedelta()) + part
             text = _cut(text, relative)
+            while following := _FOLLOWING.match(text, relative.start()):  # ...and the parts that come straight after it
+                more = re.sub(r"s$", "", following.group("u").lower()) if following.group("u").lower() not in {"ghante", "ghanta", "ghantey"} else "ghante"
+                delta += timedelta(seconds=_number(following.group("n")) * _UNIT_SECONDS.get(more, _UNIT_SECONDS.get(more.rstrip("s"), 60)))
+                text = text[:following.start()] + " " + text[following.end():]
 
     if delta is None:
         if found := _DAY_AFTER.search(text):
@@ -213,9 +238,15 @@ def parse_when(message: str, now: datetime) -> When:
             clock = _clock_from(1 if found.group("w").lower() == "dedh" else 2, 30)
             ambiguous = True
             text = _cut(text, found)
-        elif found := _BAJE.search(text):
+        elif found := _HINDI_MINUTES.search(text):
+            hour = int(found.group("h")) if found.group("h").isdigit() else _HI_NUM[found.group("h").lower()]
+            minute = int(found.group("m")) if found.group("m").isdigit() else _HI_NUM[found.group("m").lower()]
+            clock = _clock_from(hour % 24, minute) if minute < 60 else None
+            ambiguous = clock is not None and hour <= 12
+            text = _cut(text, found)
+        elif found := (_BAJE.search(text) or _SAADE.search(text)):
             raw = found.group("h").lower()
-            hour = int(raw) if raw.isdigit() else _HOUR_WORDS[raw]
+            hour = int(raw) if raw.isdigit() else _HI_NUM[raw]
             pre = (found.group("pre") or "").lower()
             minute = {"saade": 30, "sava": 15, "paune": 45}.get(pre, 0)
             if pre == "paune":
@@ -224,6 +255,10 @@ def parse_when(message: str, now: datetime) -> When:
             ambiguous = hour <= 12
             text = _cut(text, found)
         elif found := _CLOCK24.search(text):
+            clock = _clock_from(int(found.group("h")), int(found.group("m")))
+            ambiguous = 1 <= int(found.group("h")) <= 12 and not found.group("h").startswith("0")
+            text = _cut(text, found)
+        elif found := _DOT_CLOCK.search(text):
             clock = _clock_from(int(found.group("h")), int(found.group("m")))
             ambiguous = 1 <= int(found.group("h")) <= 12 and not found.group("h").startswith("0")
             text = _cut(text, found)

@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from core.when import advance, clock_text, describe, latinise
+from core.when import advance, clock_text, describe, latinise, parse_when
 
 logger = logging.getLogger(__name__)
 
@@ -191,9 +191,60 @@ _FOLLOW_DELETE = re.compile(r"^\W*(?:(?:please|ok|okay|yes|and)\W+)*(?:delete|re
 _FOLLOW_CHANGE = re.compile(r"^\W*(?:(?:please|ok|okay|and)\W+)*(?:move|shift|change|reschedule|postpone|push|delay)\s+(?:it|that|this|the [\w' ]+?(?: one)?)\s+(?:to|for|by|till|until)\b", re.IGNORECASE)
 
 
+# Speech recognition hears "remind me" as "refine me", "remain me", "reminded me", "remind may"...: close to "remind" followed by
+# "me" (or what "me" sounds like). Only believed when the rest of the sentence clearly has a time in it.
+_MISHEARD = re.compile(r"\b(?P<word>[a-z]{5,9})\s+(?P<me>me|may|mi|mee)\b", re.IGNORECASE)
+
+
+def _close_to_remind(word: str, me: str = "me") -> bool:
+    from difflib import SequenceMatcher
+    word = word.lower()
+    if word == "remind":
+        return me.lower() != "me"  # "remind may": the word is right, the "me" was misheard
+    return word != "reminder" and SequenceMatcher(None, word, "remind").ratio() >= 0.6 and word not in {"remove", "retire", "rewind"}
+
+
+def _has_time(text: str) -> bool:
+    found = parse_when(text, datetime.now().astimezone())
+    return found.delta is not None or found.day is not None or found.clock is not None or bool(found.repeat)
+
+
+def misheard_remind(text: str) -> bool:
+    """"Refine me to stand up after 2 minutes": a mishearing of "remind me", with a time in the sentence."""
+    return any(_close_to_remind(match.group("word"), match.group("me")) for match in _MISHEARD.finditer(text)) and _has_time(text)
+
+
+def _without_misheard(text: str) -> str:
+    return _MISHEARD.sub(lambda match: " " if _close_to_remind(match.group("word"), match.group("me")) else match.group(0), text)
+
+
+# "Can we do stand-up after one minute?", "let's start the report in 10 minutes": not a command, but Seal can offer a reminder.
+_INDIRECT = re.compile(
+    r"^\W*(?:(?:hey seal|seal|ok|okay|so|and|please)\W+)*(?:(?:can|could|shall) we|let'?s|lets|how about|what about)\s+"
+    r"(?P<verb>do|have|start|begin|call|meet|join|check|finish|submit|study|stand|practi[sc]e|stretch|revise|review)\b(?P<rest>.*)$", re.IGNORECASE)
+
+
+def indirect_reminder(message: str, now: datetime | None = None) -> str | None:
+    """The task in a suggestion that has a time in it ("Can we do stand-up after one minute?" -> "stand up"), else None."""
+    found = _INDIRECT.match(message.strip())
+    if not found:
+        return None
+    when = parse_when(found.group("rest"), now or datetime.now().astimezone())
+    if when.delta is None and when.day is None and when.clock is None:
+        return None
+    task = reminder_task(when.text).replace("-", " ").strip(" ?!.")
+    task = re.sub(r"\s+", " ", task)
+    verb = found.group("verb").lower()
+    task = task if verb == "do" else f"{verb} {task}".strip()
+    return task or None
+
+
 def reminder_command(message: str) -> str | None:
-    """"reminder_snooze", "reminder_list", "reminder_delete", "reminder_change" or "reminder_set" for a reminder or alarm request."""
+    """"reminder_snooze", "reminder_list", "reminder_delete", "reminder_change" or "reminder_set" for a reminder or alarm request,
+    "reminder_offer" for a suggestion Seal can turn into one."""
     text = message.strip()
+    if misheard_remind(text) and not _SET.search(text):
+        return "reminder_set"
     if _SNOOZE.search(text):
         return "reminder_snooze"
     if _DELETE.search(text):
@@ -204,6 +255,8 @@ def reminder_command(message: str) -> str | None:
         return "reminder_list"
     if _SET.search(text):
         return "reminder_set"
+    if indirect_reminder(text):
+        return "reminder_offer"
     return None
 
 
@@ -222,13 +275,13 @@ _COMMAND_WORDS = re.compile(
     r"|\balarm\b|\bsnooze\b|\bagain\b|\byaad\s+dil\w*(?:\s+(?:de(?:na)?|do|dena|dijiye|dijiyega|karna))?\b|\bmujhe\b|\bplease\b|\bpls\b|\bcan you\b|\bcould you\b"
     r"|\bhey seal\b|\bseal\b|\bremind\s+karo\b|याद\s+दिला\w*(?:\s+देना)?|रिमाइंडर|अलार्म|\bkaro\b|\blaga\w*\b|\bset\s+kar\w*\b",
     re.IGNORECASE)
-_LEADING = re.compile(r"^(?:to|that|about|for|on|at|in|by|ki|ke liye|ko|kyunki|ke|and|then|कि|को|के लिए|का|की|के)\b[\s,.:;-]*", re.IGNORECASE)
+_LEADING = re.compile(r"^(?:to|that|about|for|on|at|in|by|ki|ke liye|ko|kyunki|ke|and|then|par|pe|tak|se|कि|को|के लिए|का|की|के|पर)(?![\w\u0900-\u097f])[\s,.:;-]*", re.IGNORECASE)
 _TRAILING = re.compile(r"[\s,.:;-]*\b(?:on|at|in|by|to|for|ko|ki|ke|को|कि)$", re.IGNORECASE)
 
 
 def reminder_task(rest: str) -> str:
     """What the reminder is about, from the message with its time words already removed ("submit the form")."""
-    text = _COMMAND_WORDS.sub(" ", rest)
+    text = _COMMAND_WORDS.sub(" ", _without_misheard(rest))
     text = re.sub(r"\s+", " ", text).strip(" ,.:;!?-")
     for _ in range(4):
         shorter = _LEADING.sub("", text).strip()

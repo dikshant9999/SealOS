@@ -23,7 +23,7 @@ from core.memory_selector import select_memory
 from core import planner
 from core.model_tools import MAX_CALLS_PER_ROUND, MAX_TOOL_ROUNDS, ToolBox, might_need_tools
 from core.phrases import lessons_word, say, set_gender, things
-from core.prompt_builder import build_prompt, describe_now, detect_reply_style
+from core.prompt_builder import _english_words, build_prompt, describe_now, detect_reply_style
 from core.proactive import Proactive, read_battery, situation_text
 from core.reminder_flow import ReminderFlow
 from core.reminders import FILE_NAME as REMINDERS_FILE, ReminderStore, reminder_followup
@@ -72,7 +72,7 @@ MEMORY_TOOLS = {
 # can be turned off in tool_permissions, and every use goes in the audit log. Router intent -> the tool's action.
 CAMERA_ACTIONS = {"vision_look": "look", "vision_read": "read", "vision_photo": "photo", "face_enroll": "remember_face",
                   "face_who": "who", "face_forget": "forget_face"}
-REMINDER_INTENTS = frozenset({"reminder_set", "reminder_list", "reminder_delete", "reminder_change", "reminder_snooze"})
+REMINDER_INTENTS = frozenset({"reminder_set", "reminder_list", "reminder_delete", "reminder_change", "reminder_snooze", "reminder_offer"})
 VISION_INTENTS = frozenset(CAMERA_ACTIONS) | {"vision_on", "vision_off"}
 READ_ALOUD_WORDS = 120  # a longer note is read aloud in parts, asking before going on
 _READ_ON = re.compile(r"^\W*(?:(?:ok(?:ay)?|yes|haan|ha|ji)\W+)?(?:read on|keep reading|continue reading|read the rest|read more|aage padh(?:o|iye)"
@@ -120,6 +120,11 @@ def _nothing_found(query: str) -> str:
     if found:
         return f"I couldn't find anything from {found.group(1)} in my search. It may not be listed by the search engine."
     return "I couldn't find reliable web results for that right now."
+
+
+def _english_message(message: str) -> bool:
+    """An English message: two or more words in Latin letters that are not Hinglish."""
+    return detect_reply_style(message) is None and _english_words(message)
 
 
 def _last_spoke_at(history: list[dict]):
@@ -253,10 +258,10 @@ class _Output:
     It is the ``on_text`` of the model call; once a short answer is complete ``should_stop`` is true and generation stops.
     """
 
-    def __init__(self, message: str, sink, trim: bool, style: str | None, long_answer: bool = False):
+    def __init__(self, message: str, sink, trim: bool, style: str | None, long_answer: bool = False, allow_offer: bool = True):
         self.cleaner = ReplyCleaner(message, trim)
         self.sink = sink
-        self.trimmer = spoken.SpokenTrimmer(sink, style, long_answer) if trim else None
+        self.trimmer = spoken.SpokenTrimmer(sink, style, long_answer, allow_offer) if trim else None
 
     def _pass(self, text: str) -> None:
         if text:
@@ -529,7 +534,7 @@ class Brain:
             if action == "look":
                 frame = self._capture("look_announce")
                 answer = clean_reply(self.vision.describe(frame, message, self._style), message)
-                return record(spoken.shorten(answer, self._style) if self.spoken else answer)
+                return record(spoken.shorten(answer, self._style, allow_offer=False) if self.spoken else answer)
             if action == "read":
                 result = record(self._read(self._capture("read_announce", self.read_delay)))
                 if self._read_text:
@@ -1328,6 +1333,8 @@ class Brain:
             return self._read_on(message, history, history_available)
         if self.proactive.pending_offer is not None and (offer_reply := self.proactive.answer_offer(message, self.clock.now())):
             return self._record_exchange(message, offer_reply, history, history_available, intent="offer")
+        if self.reminder_flow.pending_offer is not None and (offered := self.reminder_flow.answer_offer(message, history, history_available)):
+            return offered
         if self.reminder_flow.pending is not None and (answered := self.reminder_flow.answer_pending(message, history, history_available)):
             return answered
         if intent in REMINDER_INTENTS:
@@ -1430,13 +1437,20 @@ class Brain:
             lessons = []
         # The user says Seal's last answer was wrong: after replying, Seal offers to keep the lesson.
         correcting_answer = intent == "llm" and is_answer_correction(message)
-        context, asked_before, earlier_answers = _without_repeats(select_context(history, message), message)
+        selected_context = select_context(history, message)
+        if not self.reply_language and _english_message(message):
+            # Earlier Hindi turns pull a small model into Hindi ("keep the language of the conversation"): an English message
+            # is answered from the English part of the conversation only.
+            selected_context = [entry for entry in selected_context if detect_reply_style(entry.get("content", "")) is None]
+        context, asked_before, earlier_answers = _without_repeats(selected_context, message)
         if past_chats is not None:
             # Earlier answers to searches can be wrong (a made-up date); the excerpts are the truth, so hide them.
             context = _without_searches(context)
         # Voice mode: short answers, unless the user asks for more ("tell me more", "in detail", a yes to "Want the details?").
         long_answer = self.spoken and spoken.wants_long_answer(message, previous_answer, offered_before)
         trim = self.spoken  # short answers are cut to two sentences, long ones to about 120 words
+        # "Want the details?" only after a real question: not after "I asked.", small talk or a remark (the message decides).
+        offer_ok = spoken.offer_allowed(message) and not search_decision.is_chat(message)
 
         # A yes to "Want the details?" may be misheard ("give me the deals"): the model is told what it meant.
         prompt_message = (ACCEPTED_OFFER_MESSAGE if follow_up and offered_before and not spoken.is_plain_follow_up(message) else message)
@@ -1449,7 +1463,7 @@ class Brain:
 
         def build(web: str | None) -> list[dict]:
             built = build_prompt(relevant_memory, context, prompt_message, web, self.reply_language, noted, lessons, past_chats, now,
-                                 self.seal_gender, self.spoken, long_answer, self.vision.enabled, self._address_name(), situation)
+                                 self.seal_gender, self.spoken, long_answer, self.vision.enabled, self._address_name(), situation, offer_ok)
             if follow_up:
                 built[0] = {**built[0], "content": built[0]["content"] + MORE_DETAIL_NOTE}
             if web and names_only_a_site(message):
@@ -1472,8 +1486,8 @@ class Brain:
                 on_text(text)
 
         def final_text(raw: str) -> str:
-            text = clean_reply(raw, message)
-            return spoken.shorten(text, self._style, long_answer) if trim else text
+            text = clean_reply(raw, message, trim)
+            return spoken.shorten(text, self._style, long_answer, offer_ok) if trim else text
 
         # A repeated question is answered first and shown after checking it is not the old answer again; an answer given
         # without searching is shown after checking it does not sound unsure (then it is searched and answered again).
@@ -1483,7 +1497,7 @@ class Brain:
 
         def new_output(hold: bool) -> _Output:
             held.clear()
-            return _Output(message, held.append if hold else show, trim, self._style, long_answer)
+            return _Output(message, held.append if hold else show, trim, self._style, long_answer, offer_ok)
 
         output = None if on_text is None else new_output(holding)
         stream_to = output

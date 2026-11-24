@@ -30,7 +30,7 @@ class Moment:
         return self.now
 
 
-def make(tmp_path=None, *, answers=None, confirm=True, moment=None, store=None, **options):
+def make(tmp_path=None, *, answers=None, confirm=True, moment=None, store=None, generator=None, **options):
     moment = moment or Moment()
     clock = SystemClock(None, now_provider=moment)
     asked = []
@@ -39,7 +39,7 @@ def make(tmp_path=None, *, answers=None, confirm=True, moment=None, store=None, 
         asked.append(arguments.get("question"))
         return answers.pop(0) if answers else True
 
-    brain = Brain(generator=lambda prompt: "Fine.", extractor=lambda m: {"memories": []}, history_loader=lambda: [],
+    brain = Brain(generator=generator or (lambda prompt: "Fine."), extractor=lambda m: {"memories": []}, history_loader=lambda: [],
                   history_saver=lambda h: None, memory_loader=lambda: {}, memory_saver=lambda *a, **k: [], clock=clock,
                   confirm=ask if confirm else None, reminders=store or ReminderStore(tmp_path / "r.json" if tmp_path else None, clock),
                   battery_reader=lambda: None, **options)

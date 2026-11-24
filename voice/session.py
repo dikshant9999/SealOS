@@ -39,6 +39,7 @@ class VoiceSession:
         self.mic, self._sleep = mic, sleep
         self._turn = threading.RLock()  # held while an answer is being worked out, so a reminder waits for it
         self._mute_lock, self._mute_depth = threading.Lock(), 0
+        self._prompt = ""  # the prompt line waiting for input right now, so a reminder can redraw it after it has spoken
         brain.spoken = True  # answers are heard aloud: one or two short sentences unless the user asks for more
         brain.announce = self.say  # "Hold it up, I'm looking." is spoken before the camera opens
         # Permission questions are asked aloud and answered by voice ("yes", "haan", "nahi"), not typed.
@@ -80,6 +81,8 @@ class VoiceSession:
         for attempt in range(2):
             self.say(question if attempt == 0 else "Sorry, was that a yes or a no?")
             heard = self.listen_once()
+            if not heard:
+                heard = self.listen_once()  # nothing came back (an empty recording): listen once more before asking again
             answer = yes_no(heard)
             if answer is not None:
                 self.show(f"You said: {heard}")
@@ -97,11 +100,16 @@ class VoiceSession:
             waited += 0.1
         with self._turn:  # and not in the middle of an answer either
             with self._muted():
+                prompt = self._prompt
                 chime()
+                if prompt:
+                    self.show("")  # leave the prompt line first: the reminder gets a line of its own
                 self.show(f"\nSeal: {text}")
                 if self.speech is not None:
-                    self.speech.say(text)
+                    self.speech.say(text)  # through the same speaker as every answer (Kokoro, Piper or Windows, as set up)
                     self.speech.wait()
+                if prompt and self._prompt == prompt:
+                    self.show_inline("\n" + prompt)  # and the prompt is drawn again below it
         self.brain.reminder_flow.after_fire([reminder])
 
     def listen_once(self) -> str:
@@ -161,10 +169,13 @@ class VoiceSession:
         """Enter = speak, typed text = a normal message, "quit" = leave."""
         self.show("\n(Voice mode. Press Enter and speak, or type a message. Say or type 'quit' to leave.)")
         while True:
+            self._prompt = "You (Enter to talk): "
             try:
-                typed = read("\nYou (Enter to talk): ").strip()
+                typed = read("\n" + self._prompt).strip()
             except EOFError:
                 return 0
+            finally:
+                self._prompt = ""
             message = typed or self.listen_once()
             if not message:
                 self.show("\n(I didn't catch that.)")

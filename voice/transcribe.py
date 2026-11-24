@@ -9,7 +9,7 @@ logger = logging.getLogger(__name__)
 
 # Whisper "small" mishears short Hindi commands ("ye padho" -> "ye par ho"). Seeding it with Seal's command words, written the
 # way Seal expects them, makes it far more likely to pick them over similar-sounding nonsense.
-COMMAND_PROMPT = ("Hey Seal. Ye padho. Padhiye. Kya likha hai? Kya dikh raha hai? Camera off. Camera on. "
+COMMAND_PROMPT = ("Hey Seal. Remind me. Remind me to call mom after 2 minutes. Yaad dilana. Ye padho. Padhiye. Kya likha hai? Kya dikh raha hai? Camera off. Camera on. "
                   "ये पढ़ो। पढ़िए। क्या लिखा है? क्या दिख रहा है? कैमरा ऑफ। कैमरा ऑन।")
 
 
