@@ -24,7 +24,10 @@ from core import planner
 from core.model_tools import MAX_CALLS_PER_ROUND, MAX_TOOL_ROUNDS, ToolBox, might_need_tools
 from core.phrases import lessons_word, say, set_gender, things
 from core.prompt_builder import _english_words, build_prompt, describe_now, detect_reply_style
+from core import honesty
+from core.garble import looks_garbled
 from core.proactive import Proactive, read_battery, situation_text
+from core.watch_flow import WatchFlow
 from core.reminder_flow import ReminderFlow
 from core.reminders import FILE_NAME as REMINDERS_FILE, ReminderStore, reminder_followup
 from core.reply_cleanup import ReplyCleaner, clean_reply
@@ -71,7 +74,9 @@ MEMORY_TOOLS = {
 # Camera requests run as one tool, "camera", on the registry: only on the user's command (never offered to the model), it
 # can be turned off in tool_permissions, and every use goes in the audit log. Router intent -> the tool's action.
 CAMERA_ACTIONS = {"vision_look": "look", "vision_read": "read", "vision_photo": "photo", "face_enroll": "remember_face",
-                  "face_who": "who", "face_forget": "forget_face"}
+                  "face_who": "who", "face_forget": "forget_face", "watch_start": "watch", "watch_stop": "stop_watch",
+                  "watch_report": "watch_report", "face_known": "face_known"}
+NO_CAMERA_NEEDED = frozenset({"face_forget", "watch_stop", "watch_report", "face_known"})  # these use no camera frame
 REMINDER_INTENTS = frozenset({"reminder_set", "reminder_list", "reminder_delete", "reminder_change", "reminder_snooze", "reminder_offer"})
 VISION_INTENTS = frozenset(CAMERA_ACTIONS) | {"vision_on", "vision_off"}
 READ_ALOUD_WORDS = 120  # a longer note is read aloud in parts, asking before going on
@@ -394,6 +399,9 @@ class Brain:
         self._offered = False  # the last spoken answer ended with an offer of details ("Want the details?")
         self._reading_rest = ""  # the rest of a long note, read on after "go on"
         self._camera_turn = ([], False, None)  # history, whether it can be saved, and on_status while the camera tool runs
+        self.aside = None  # aside(text, speak): how the UI shows or says something Seal says on its own (a watch's "someone came in")
+        self.watch_flow = WatchFlow(self)
+        self._face_offer = False  # Seal asked "want me to remember it?" after "do you remember my face?"
         self._register_camera_tool()
         self._read_text = ""
         self.toolbox.register(Tool(
@@ -481,11 +489,12 @@ class Brain:
 
         if intent == "vision_off":
             already = not self.vision.enabled
+            watching = self.watch_flow.camera_off()  # "camera off" stops a watch at once
             try:
                 self.vision.set_camera(False)
             except OSError:
                 logger.error("Could not save the camera setting.", exc_info=True)
-            return record(self._say("camera_already_off" if already else "camera_off_done"))
+            return record(watching or self._say("camera_already_off" if already else "camera_off_done"))
         if intent == "vision_on":
             if not self.vision.allowed:
                 return record(self._say("camera_disabled"))
@@ -494,7 +503,7 @@ class Brain:
             except OSError:
                 logger.error("Could not save the camera setting.", exc_info=True)
             return record(self._say("camera_on_done"))
-        if intent != "face_forget":  # forgetting a saved face needs no camera
+        if intent not in NO_CAMERA_NEEDED:  # these use no camera frame, so they work (and answer honestly) with the camera off
             if not self.vision.allowed:
                 return record(self._say("camera_disabled"))
             if not self.vision.camera_on:
@@ -509,6 +518,8 @@ class Brain:
 
     def _capture(self, line_key: str, delay: float | None = None):
         """Say the short line ("Hold it up, I'm looking."), give the user a moment, then take one frame."""
+        if self.watch_flow.active and (frame := self.watch_flow.watcher.snapshot()) is not None:
+            return frame  # the camera is already open for watching: use its newest picture
         line = self._say(line_key)
         on_status = self._camera_turn[2]
         if self.announce is not None:
@@ -523,7 +534,7 @@ class Brain:
 
     def _camera_action(self, action: str, message: str) -> ChatResult:
         intent = next(name for name, value in CAMERA_ACTIONS.items() if value == action)
-        history, history_available, _on_status = self._camera_turn
+        history, history_available, on_status = self._camera_turn
 
         def record(reply: str, used_camera: bool = True, **details) -> ChatResult:
             labels = ("camera",) if used_camera else ()
@@ -531,6 +542,16 @@ class Brain:
                                          tools_used=labels, tool_labels=labels, **details)
 
         try:
+            if action == "watch":
+                return record(self.watch_flow.start(message, on_status))
+            if action == "stop_watch":
+                return record(self.watch_flow.stop(), used_camera=False)
+            if action == "watch_report":
+                return record(self.watch_flow.report(), used_camera=False)
+            if action == "face_known":
+                reply = self.watch_flow.face_known()
+                self._face_offer = reply == self._say("face_known_no")
+                return record(reply, used_camera=False)
             if action == "look":
                 frame = self._capture("look_announce")
                 answer = clean_reply(self.vision.describe(frame, message, self._style), message)
@@ -1159,6 +1180,13 @@ class Brain:
                 break
         return "ok", results
 
+    def _honest(self, text: str) -> str:
+        """A chat reply cannot truthfully say it sees, watches or has done something: a tool does those. Such sentences go."""
+        cleaned = honesty.clean(text, self._say("no_sight_claim"), self._say("no_action_claim"))
+        if cleaned != text:
+            logger.info("Removed a claim to see or have done something from a chat reply.")
+        return cleaned
+
     def _check_numbers(self, answer: str, web_context: str, message: str, now) -> str:
         """The answer without figures that are not in the search results: Seal says it couldn't find them, never estimates."""
         clock = describe_now(now) if now is not None else ""
@@ -1315,6 +1343,8 @@ class Brain:
             return ChatResult(tool_reply, intent)
         if intent == "web" and not self.web_search_enabled:
             return ChatResult(WEB_SEARCH_DISABLED_REPLY, intent)
+        if intent == "llm" and looks_garbled(message):
+            return ChatResult(self._say("not_caught_ask"), intent)  # noise from speech recognition: ask again, never search or guess
         if intent == "llm" and search_decision.is_game_move(message):
             return ChatResult(self._say("chess_move"), intent)  # "pawn e5" (heard as "Bon E5"): nothing to look up or chat about
         if intent == "llm" and self.spoken and search_decision.is_unclear_fragment(message):
@@ -1339,6 +1369,9 @@ class Brain:
             return answered
         if intent in REMINDER_INTENTS:
             return self.reminder_flow.command(intent, message, history, history_available)
+        offered_face, self._face_offer = self._face_offer, False
+        if offered_face and spoken.is_yes(message):
+            return self._vision_turn("face_enroll", "remember my face", history, history_available, on_status)
         if intent in VISION_INTENTS:
             return self._vision_turn(intent, message, history, history_available, on_status)
         if intent in MEMORY_TOOLS:
@@ -1493,7 +1526,8 @@ class Brain:
         # without searching is shown after checking it does not sound unsure (then it is searched and answered again).
         # A repeated question, or "tell me more" (a small model likes to say its last answer again), is checked before it is shown.
         check_repeat = bool(asked_before) or (follow_up and bool(previous_answer))
-        holding = check_for_doubt or check_repeat or web_context is not None  # a searched answer is checked first
+        claim_risk = intent in {"llm", "web"} and honesty.claim_risk(message)  # "what do you see": a chat reply must not claim a look
+        holding = check_for_doubt or check_repeat or web_context is not None or claim_risk  # a searched answer is checked first
 
         def new_output(hold: bool) -> _Output:
             held.clear()
@@ -1568,10 +1602,14 @@ class Brain:
                     checked = self._check_numbers(shown, web_context, message, now)
                     if checked != shown:
                         shown = reply = checked
+                if intent in {"llm", "web"} and (honest := self._honest(shown)) != shown:
+                    shown = reply = honest
                 show(shown)
         elif web_context is not None and intent in {"llm", "web"}:
             reply = self._check_numbers(final_text(reply), web_context, message, now)
         reply = final_text(reply)
+        if output is None and intent in {"llm", "web"}:
+            reply = self._honest(reply)
         outdated = None
         if intent == "llm" and web_context is None and may_need_current_information(message):
             outdated = OUTDATED_NOTE_WEB if self.web_search_enabled else OUTDATED_NOTE_NO_WEB

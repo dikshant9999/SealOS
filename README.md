@@ -137,6 +137,7 @@ timezone = "Asia/Kolkata"
 | `SEALOS_REMINDER_CONFIRM` | `reminder_confirm` | `true` | Say the exact date and time and ask yes/no before saving a reminder; `false` saves it straight away |
 | `SEALOS_QUIET_HOURS` | `quiet_hours` | `23:00-07:00` | No proactive speech (check-in, battery warning, offers) in this range; reminders you set still ring. `off` disables it |
 | `SEALOS_MORNING_CHECKIN` | `morning_checkin` | off | A time such as `8:00`: at your first message or wake after it, Seal greets you with today's reminders and what is due soon |
+| `SEALOS_WATCH_MAX_MINUTES` | `watch_max_minutes` | `10` | The longest the camera stays open to watch for people ("watch the door", "watch for 20 seconds"); only the small face detector runs, a few times a second |
 | `SEALOS_CAMERA_INDEX` | `camera_index` | `0` | Which camera to open (`python -m vision.camera --list`) |
 | `SEALOS_VISION_MODEL` | `vision_model` | `qwen2.5vl:7b` | Ollama model that looks at the camera picture |
 | `SEALOS_TIMEZONE` | `timezone` | system time | IANA timezone, e.g. `Asia/Kolkata` |

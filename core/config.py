@@ -59,6 +59,7 @@ CONFIG_FILE_KEYS = {
     "quiet_hours": "SEALOS_QUIET_HOURS",
     "morning_checkin": "SEALOS_MORNING_CHECKIN",
     "reminder_confirm": "SEALOS_REMINDER_CONFIRM",
+    "watch_max_minutes": "SEALOS_WATCH_MAX_MINUTES",
 }
 DEFAULT_QUIET_HOURS = (23 * 60, 7 * 60)  # minutes after midnight: 23:00 to 07:00
 DEFAULT_WAKE_PHRASES = ("hey seal", "wake up seal", "seal wake up", "i'm home seal", "daddy's home seal")
@@ -116,6 +117,7 @@ class Settings:
     quiet_hours: tuple[int, int] | None = DEFAULT_QUIET_HOURS  # (start, end) in minutes after midnight; no proactive speech then
     morning_checkin: int | None = None  # minutes after midnight; None: no morning check-in
     reminder_confirm: bool = True  # say the exact date and time and ask yes/no before saving a reminder
+    watch_max_minutes: int = 10  # the longest the camera stays open to watch for people ("watch the door")
 
 
 def _validate_user_id(user_id: str, users_dir: Path) -> str:
@@ -302,6 +304,13 @@ def _camera_index(environment: Mapping[str, str]) -> int:
     return int(raw)
 
 
+def _watch_max_minutes(environment: Mapping[str, str]) -> int:
+    raw = environment.get("SEALOS_WATCH_MAX_MINUTES", "").strip() or "10"
+    if not re.fullmatch(r"\d{1,3}", raw) or not 1 <= int(raw) <= 240:
+        raise ConfigurationError("SEALOS_WATCH_MAX_MINUTES must be a number of minutes from 1 to 240.")
+    return int(raw)
+
+
 def _quiet_hours(environment: Mapping[str, str]) -> tuple[int, int] | None:
     from core.when import parse_clock_setting
     raw = environment.get("SEALOS_QUIET_HOURS", "").strip()
@@ -428,4 +437,5 @@ def load_settings(*, base_dir: Path | None = None, environ: Mapping[str, str] | 
         quiet_hours=_quiet_hours(environment),
         morning_checkin=_morning_checkin(environment),
         reminder_confirm=_switch(environment, "SEALOS_REMINDER_CONFIRM", True),
+        watch_max_minutes=_watch_max_minutes(environment),
     )

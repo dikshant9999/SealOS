@@ -22,6 +22,7 @@ class WhisperTranscriber:
         self._model = WhisperModel(model, device=device, compute_type=compute_type)
         self.language = language
         self.initial_prompt = initial_prompt
+        self.last_confidence = (None, None)  # (average log-probability, no-speech probability) of the last transcription
 
     def transcribe(self, audio) -> tuple[str, str | None]:
         """(text, detected language code) for 16 kHz mono float32 audio."""
@@ -30,5 +31,13 @@ class WhisperTranscriber:
         segments, info = self._model.transcribe(audio, language=self.language, beam_size=5, vad_filter=True,
                                                 condition_on_previous_text=False,
                                                 initial_prompt=self.initial_prompt)
+        segments = list(segments)
         text = " ".join(segment.text.strip() for segment in segments).strip()
+        # Whisper's own doubt about what it heard (average log-probability, probability that it was not speech at all):
+        # the session drops a transcript it was very unsure of instead of acting on it.
+        logprobs = [getattr(segment, "avg_logprob", None) for segment in segments]
+        logprobs = [value for value in logprobs if isinstance(value, (int, float))]
+        no_speech = [getattr(segment, "no_speech_prob", None) for segment in segments]
+        no_speech = [value for value in no_speech if isinstance(value, (int, float))]
+        self.last_confidence = (sum(logprobs) / len(logprobs) if logprobs else None, max(no_speech) if no_speech else None)
         return text, getattr(info, "language", None)

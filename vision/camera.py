@@ -115,6 +115,18 @@ class OpenCVCamera:
         self.name = f"camera {index}"
         self.last_quality: dict = {}  # brightness, sharpness and problem ("dark"/"blurry"/None) of the last capture
 
+    def open_stream(self, width: int = 640, height: int = 480) -> "CameraStream":
+        """Open the camera for watching (a small picture is plenty for finding faces). The caller closes it."""
+        cv2 = _cv2()
+        capture = _open(cv2, self.index)
+        if capture is None:
+            raise CameraUnavailable(f"Camera {self.index} could not be opened.",
+                                    f"I couldn't open camera {self.index}. Is it plugged in and not used by another app?")
+        _ask_resolution(cv2, capture, width, height)
+        if hasattr(cv2, "CAP_PROP_BUFFERSIZE"):
+            capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        return CameraStream(capture)
+
     def capture(self):
         cv2 = _cv2()
         capture = _open(cv2, self.index)
@@ -143,6 +155,23 @@ class OpenCVCamera:
                     best.shape[0], self.last_quality["sharpness"], self.last_quality["brightness"],
                     f", looks {self.last_quality['problem']}" if self.last_quality["problem"] else "")
         return best
+
+
+class CameraStream:
+    """An open camera that hands out the newest frame each time it is asked: for watching, where the camera stays open for a
+    limited time. ``close()`` must be called (the Watcher does it, whatever happens)."""
+
+    def __init__(self, capture):
+        self._capture = capture
+
+    def read(self):
+        for _ in range(2):  # skip frames that queued up while the last one was being looked at
+            self._capture.grab()
+        ok, frame = self._capture.read()
+        return frame if ok and frame is not None and getattr(frame, "size", 1) else None
+
+    def close(self) -> None:
+        self._capture.release()
 
 
 def list_cameras(max_index: int = 6) -> list[tuple[int, int, int]]:

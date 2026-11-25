@@ -75,6 +75,18 @@ class OpenCVFaces:
         self._detector = cv2.FaceDetectorYN.create(str(detector), "", (320, 320), 0.8, 0.3, 5000)
         self._recognizer = cv2.FaceRecognizerSF.create(str(recognizer), "")
 
+    def count(self, frame) -> int:
+        """How many faces there are, and nothing else: the cheap check used while watching (YuNet on a small copy)."""
+        self._load()
+        import cv2
+        height, width = frame.shape[:2]
+        if width > 640:
+            frame = cv2.resize(frame, (640, max(1, round(height * 640 / width))), interpolation=cv2.INTER_AREA)
+            height, width = frame.shape[:2]
+        self._detector.setInputSize((width, height))
+        _ok, found = self._detector.detect(frame)
+        return 0 if found is None else len(found)
+
     def faces(self, frame) -> list[Face]:
         """Every face in the frame with its embedding, largest first."""
         self._load()

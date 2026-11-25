@@ -118,7 +118,7 @@ def test_the_prompt_stays_masculine_by_default():
 SAMPLE_VALUES = dict(facts="x", name="n", value="v", old="o", items="i", count=2, things="things", lessons="l",
                      lesson="l", topic="t", period="p", when="w", date="d", message="m", noticed="",
                      reason="r", who="w", whose="w's", people="p", text="t", task="k", what="x", time="t", repeat="r",
-                     percent=10, noun="reminders", duration="d")
+                     percent=10, noun="reminders", duration="d", summary="s")
 
 
 @pytest.mark.parametrize("gender", ["male", "female"])
@@ -139,7 +139,7 @@ def test_gendered_phrases_differ_and_the_rest_do_not():
                 "camera_failed", "ask_face_me", "face_saved_me", "face_saved_other", "face_cant_ask", "face_is_known",
                 "who_unknown", "who_am_i_face", "who_am_i_unknown", "numbers_missing", "chess_move", "read_blurry", "call_me_done", "call_me_kept",
                     "copy_failed", "call_me_cant_ask", "phone_unsupported", "messaging_unsupported", "reminder_ask_time", "reminder_saved_plain",
-                    "reminder_snoozed", "offer_saved", "offer_declined"}
+                    "reminder_snoozed", "offer_saved", "offer_declined", "watch_started", "watch_started_open", "watch_quiet"}
     for key in PHRASES:
         for style in ("hinglish", "devanagari"):
             male, female = (say(key, style, gender=g, **SAMPLE_VALUES) for g in ("male", "female"))

@@ -145,3 +145,9 @@
 # A short good-morning with today's reminders and what is due soon, at your first message or wake after this time.
 # Off by default; use "off" or leave it out to keep it off.
 # morning_checkin = "8:00"
+
+# --- Watching for people ("watch the door", "watch for 20 seconds and tell me if someone comes", "nazar rakho") ---
+# While watching, the camera stays open and only the small face detector runs a few times a second (no model, nothing saved).
+# Seal says at once when someone comes in (by name if it knows the face), sums up at the end, and "stop watching" or "camera
+# off" ends it. Without a time you give it runs until you stop it, but never longer than this many minutes.
+# watch_max_minutes = 10

@@ -11,7 +11,9 @@ import re
 
 from core.assistant_requests import site_of
 from core.router import asks_about_user, detect_intent, search_topic
+from core.garble import looks_garbled
 from core.text_match import stem
+from core.vision_words import mentions_vision
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +132,8 @@ def worth_deciding(message: str) -> bool:
     text = message.strip()
     if not any(char.isalnum() for char in text) or _SMALL_TALK.match(text) or _OPINION.search(text):
         return False
+    if mentions_vision(text) or looks_garbled(text):
+        return False  # the camera, seeing, looking and faces are never a web search; neither is noise
     if is_game_move(text) or is_unclear_fragment(text):
         return False  # a game move, or a single word: nothing to look up
     if asks_about_user(text) or _STATEMENT_ABOUT_SELF.match(text) or _ABOUT_SEAL.search(text):

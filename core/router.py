@@ -6,6 +6,7 @@ from core.assistant_requests import call_me_name, is_copy_request, site_query, u
 from core.chat_search import is_chat_search
 from core.number_words import words_to_digits
 from core.reminders import reminder_command
+from core.vision_words import loose_vision_command
 
 # Web search is used only when the user explicitly asks for it, so personal messages stay local.
 _SEARCH_COMMAND = re.compile(
@@ -434,7 +435,7 @@ def vision_command(message: str) -> str | None:
         return "vision_read"
     if _VISION_LOOK.search(text):
         return "vision_look"
-    return _misheard_vision_command(text)
+    return loose_vision_command(text) or _misheard_vision_command(text)
 
 
 def face_person(message: str) -> str:

@@ -78,6 +78,12 @@ def start_reminders(brain, deliver):
     return scheduler
 
 
+def print_aside(text: str, speak: bool = True) -> None:
+    """Something Seal says on its own from another thread (a watch's "someone came in"): its own line, then the prompt again."""
+    print(f"\n\nSeal: {text}" if speak else f"\n({text})", flush=True)
+    print("\nYou: ", end="", flush=True)
+
+
 def print_reminder(brain):
     """A deliverer for text mode: a chime, then the reminder on its own lines, and the prompt again."""
     def deliver(reminder) -> None:
@@ -142,6 +148,8 @@ def main(argv: list[str] | tuple[str, ...] = (), *, brain_factory: Callable[[], 
     if note := getattr(brain, "pending_note", lambda: None)():
         print(f"\nSeal: {note}")
     scheduler = start_reminders(brain, print_reminder(brain))
+    if hasattr(brain, "aside"):
+        brain.aside = print_aside
     try:
         while True:
             try:
@@ -164,6 +172,8 @@ def main(argv: list[str] | tuple[str, ...] = (), *, brain_factory: Callable[[], 
     finally:
         if scheduler is not None:
             scheduler.stop()
+        if getattr(brain, "watch_flow", None) is not None:
+            brain.watch_flow.close()  # the camera is never left open
 
 
 if __name__ == "__main__":

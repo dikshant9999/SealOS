@@ -376,5 +376,5 @@ def test_push_to_talk_remembers_its_prompt_only_while_waiting():
 def test_the_voice_that_speaks_reminders_is_the_one_set_up_for_answers():
     import inspect
     from voice import session as module
-    source = inspect.getsource(module.VoiceSession.deliver_reminder)
+    source = inspect.getsource(module.VoiceSession.deliver_aside)
     assert "self.speech.say(text)" in source  # the SpeechQueue made from make_speaker(): Kokoro when installed

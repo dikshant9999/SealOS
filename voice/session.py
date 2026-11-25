@@ -11,6 +11,7 @@ import time
 from contextlib import contextmanager
 from typing import Callable
 
+from core.garble import unsure_transcript
 from core.spoken import yes_no
 from voice.listen import ListenSettings
 from voice.speak import SpeechQueue
@@ -39,9 +40,12 @@ class VoiceSession:
         self.mic, self._sleep = mic, sleep
         self._turn = threading.RLock()  # held while an answer is being worked out, so a reminder waits for it
         self._mute_lock, self._mute_depth = threading.Lock(), 0
+        self.last_unsure = False  # the last recording was dropped because Whisper doubted it
         self._prompt = ""  # the prompt line waiting for input right now, so a reminder can redraw it after it has spoken
         brain.spoken = True  # answers are heard aloud: one or two short sentences unless the user asks for more
         brain.announce = self.say  # "Hold it up, I'm looking." is spoken before the camera opens
+        if hasattr(brain, "aside"):
+            brain.aside = self.deliver_aside  # a watch's "someone just came in" is said by the voice session
         # Permission questions are asked aloud and answered by voice ("yes", "haan", "nahi"), not typed.
         brain.confirm = self.confirm
         if getattr(brain, "toolbox", None) is not None:
@@ -92,8 +96,13 @@ class VoiceSession:
 
     def deliver_reminder(self, reminder) -> None:
         """Called by the scheduler thread when a reminder is due: a chime, then Seal says it (queued behind anything being said)."""
+        self.deliver_aside(self.brain.reminder_text(reminder), chime_first=True)
+        self.brain.reminder_flow.after_fire([reminder])
+
+    def deliver_aside(self, text: str, speak: bool = True, chime_first: bool = False) -> None:
+        """Something Seal says on its own from another thread (a reminder, "someone just came in"): after you finish speaking and
+        after any answer in progress, with the microphone muted, on a line of its own with the prompt drawn again afterwards."""
         from core.chime import chime
-        text = self.brain.reminder_text(reminder)
         waited = 0.0
         while self.mic is not None and self.mic.user_speaking and waited < REMINDER_PATIENCE_SECONDS:
             self._sleep(0.1)  # you are in the middle of a sentence: let you finish, then say it
@@ -101,16 +110,16 @@ class VoiceSession:
         with self._turn:  # and not in the middle of an answer either
             with self._muted():
                 prompt = self._prompt
-                chime()
+                if chime_first:
+                    chime()
                 if prompt:
                     self.show("")  # leave the prompt line first: the reminder gets a line of its own
                 self.show(f"\nSeal: {text}")
-                if self.speech is not None:
+                if self.speech is not None and speak:
                     self.speech.say(text)  # through the same speaker as every answer (Kokoro, Piper or Windows, as set up)
                     self.speech.wait()
                 if prompt and self._prompt == prompt:
                     self.show_inline("\n" + prompt)  # and the prompt is drawn again below it
-        self.brain.reminder_flow.after_fire([reminder])
 
     def listen_once(self) -> str:
         """Record one utterance and return it as text ("" if nothing was understood)."""
@@ -120,6 +129,11 @@ class VoiceSession:
             return ""
         self.show("(Got it.)")
         text, _language = self.transcriber.transcribe(audio)
+        self.last_unsure = False
+        if text.strip() and unsure_transcript(*getattr(self.transcriber, "last_confidence", (None, None))):
+            self.last_unsure = True  # Whisper itself doubted this: noise or a mumble, not something to act on
+            logger.info("Dropped a transcript Whisper was unsure about: %r", text[:60])
+            return ""
         return text.strip()
 
     def answer(self, message: str) -> None:
@@ -178,7 +192,10 @@ class VoiceSession:
                 self._prompt = ""
             message = typed or self.listen_once()
             if not message:
-                self.show("\n(I didn't catch that.)")
+                if self.last_unsure:
+                    self.say("Sorry, I didn't catch that. Can you say it again?")
+                else:
+                    self.show("\n(I didn't catch that.)")
                 continue
             if not typed:
                 self.show(f"You said: {message}")
@@ -259,6 +276,8 @@ def run_voice(brain, settings, *, hands_free: bool = False) -> int:
     finally:
         if scheduler is not None:
             scheduler.stop()
+        if getattr(brain, "watch_flow", None) is not None:
+            brain.watch_flow.close()  # the camera is never left open
         if speech is not None:
             speech.close()
         microphone.close()
