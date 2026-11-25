@@ -15,7 +15,7 @@ from commands.time_tools import format_duration
 from core.reminders import Reminder, indirect_reminder, is_alarm_request, reminder_task, second_person
 from core.text_match import stem
 from core.tool_registry import ToolNotAllowedError
-from core.when import (When, clock_text, describe, describe_day, parse_when, repeat_label, resolve)
+from core.when import (When, clock_text, describe, describe_day, parse_when, repeat_label, resolve, spoken_clock)
 
 DEFAULT_SUGGESTED_TIME = time(9, 0)
 FOCUS_TURNS = 3  # "delete it" refers to the reminder talked about in the last few turns
@@ -88,13 +88,18 @@ class ReminderFlow:
         reply = handler(message)
         return self._record(message, reply, history, available, intent)
 
+    def is_time_answer(self, message: str) -> bool:
+        """The message names a time (in any of the ways Whisper writes one), so it answers "what time?"."""
+        found = parse_when(words_to_digits(spoken_clock(message.strip())), self.now())
+        return found.clock is not None or found.delta is not None
+
     def answer_pending(self, message: str, history, available):
         """The reply to "what time?": a time (or a yes to the suggested 9 am). None when the message is something else."""
         pending, self.pending = self.pending, None
         if pending is None:
             return None
         now = self.now()
-        text = words_to_digits(message.strip())
+        text = words_to_digits(spoken_clock(message.strip()))  # "nine thirty eight pm" is 9:38 pm, not 47
         found = parse_when(text, now)
         clock, ambiguous = found.clock, found.ambiguous_hour
         if clock is None and found.delta is None:

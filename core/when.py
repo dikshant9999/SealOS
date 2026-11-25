@@ -34,7 +34,16 @@ _DEVANAGARI_WORDS = {
     "सोमवार": "somvar", "मंगलवार": "mangalvar", "बुधवार": "budhvar", "गुरुवार": "guruvar", "शुक्रवार": "shukravar", "शनिवार": "shanivar",
     "रविवार": "ravivar", "एक": "ek", "दो": "do", "तीन": "teen", "चार": "char", "पांच": "paanch", "पाँच": "paanch", "छह": "chhe",
     "सात": "saat", "आठ": "aath", "नौ": "nau", "दस": "das", "ग्यारह": "gyarah", "बारह": "barah",
+    "छे": "chhe", "छः": "chhe", "बजकर": "baje", "बजके": "baje", "बजकर": "baje", "मिनिट": "minute", "मिनट्स": "minute",
 }
+# Hindi numbers 13 to 59 (Devanagari), written the way _HI_NUM spells them, for "नौ बजकर अड़तीस मिनट" = 9:38.
+_DEVANAGARI_NUMBERS = dict(zip("""तेरह चौदह पंद्रह सोलह सत्रह अठारह उन्नीस बीस इक्कीस बाईस तेईस चौबीस पच्चीस छब्बीस सत्ताईस अट्ठाईस उनतीस तीस इकतीस बत्तीस
+तैंतीस चौंतीस पैंतीस छत्तीस सैंतीस अड़तीस उनतालीस चालीस इकतालीस बयालीस तैंतालीस चौवालीस पैंतालीस छियालीस सैंतालीस अड़तालीस उनचास पचास
+इक्यावन बावन तिरपन चौवन पचपन छप्पन सत्तावन अट्ठावन उनसठ""".split(), """terah chaudah pandrah solah satrah atharah unnis bees ikkis baais teis
+chaubis pachis chhabbis sattais atthais untis tees ikatis battis tentis chautis paintis chhattis saintis adtis untalis chalis ikatalis bayalis
+taintalis chauvalis paintalis chhiyalis saintalis adtalis unchas pachas ikyavan bavan trepan chauvan pachpan chhappan satavan athavan unsath""".split()))
+_DEVANAGARI_NUMBERS.update({"पन्द्रह": "pandrah", "अट्ठारह": "atharah", "अड़तालिस": "adtalis", "पैंसठ": "paintha"})
+_DEVANAGARI_WORDS.update(_DEVANAGARI_NUMBERS)
 _HINDI_MONTH_WORDS = {name: MONTHS[index] for index, name in enumerate(HINDI_MONTHS)}
 _HINDI_MONTH_WORDS.update({"फरवरी": "february", "सितम्बर": "september", "नवम्बर": "november", "दिसम्बर": "december", "अक्तूबर": "october"})
 _DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
@@ -49,6 +58,31 @@ def latinise(text: str) -> str:
         if word in text:
             text = re.sub(rf"(?<![{_DEV}]){re.escape(word)}(?![{_DEV}])", f" {words[word]} ", text)
     return text
+
+
+_HOUR_NAMES = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12}
+_UNIT_NAMES = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9}
+_TEEN_NAMES = {"ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19}
+_TENS_NAMES = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50}
+_SPOKEN_CLOCK = re.compile(
+    rf"\b(?P<at>at\s+)?(?P<h>{'|'.join(_HOUR_NAMES)})[\s,]+(?:(?P<oh>(?:oh|o|zero)\s+(?P<ou>{'|'.join(_UNIT_NAMES)}))"
+    rf"|(?P<teen>{'|'.join(_TEEN_NAMES)})|(?P<tens>{'|'.join(_TENS_NAMES)})(?:[\s-]+(?P<tu>{'|'.join(_UNIT_NAMES)}))?)"
+    r"(?:\s*(?P<ap>[ap]\.?\s?m\.?)(?![a-z]))?", re.IGNORECASE)
+
+
+def spoken_clock(text: str) -> str:
+    """A time said in English words, as Whisper sometimes writes it, as digits: "nine thirty eight pm" is "9:38 pm", "seven oh five a.m."
+    is "7:05 am". Needs "am/pm" or "at" before it, so "five twenty items" is left alone."""
+    def convert(found: re.Match) -> str:
+        if not found.group("ap") and not found.group("at"):
+            return found.group(0)
+        minute = (_UNIT_NAMES[found.group("ou").lower()] if found.group("oh") else _TEEN_NAMES[found.group("teen").lower()] if found.group("teen")
+                  else _TENS_NAMES[found.group("tens").lower()] + (_UNIT_NAMES[found.group("tu").lower()] if found.group("tu") else 0))
+        if minute > 59:
+            return found.group(0)
+        meridiem = re.sub(r"[^ap]", "", found.group("ap").lower())[:1] + "m" if found.group("ap") else ""
+        return f"{found.group('at') or ''}{_HOUR_NAMES[found.group('h').lower()]}:{minute:02d}{' ' + meridiem if meridiem else ''}"
+    return _SPOKEN_CLOCK.sub(convert, text)
 
 
 _SMALL = {"a": 1, "an": 1, "one": 1, "ek": 1, "two": 2, "do": 2, "three": 3, "teen": 3, "four": 4, "char": 4, "five": 5, "paanch": 5,
@@ -162,7 +196,7 @@ def _clock_from(hour: int, minute: int = 0) -> time | None:
 
 def parse_when(message: str, now: datetime) -> When:
     """What the message says about when, and the message without those words. Nothing found: an empty When."""
-    text = latinise(message)
+    text = spoken_clock(latinise(message))
     today = now.date()
     delta = day = clock = repeat = weekday = period = None
     ambiguous = False
@@ -244,6 +278,10 @@ def parse_when(message: str, now: datetime) -> When:
             clock = _clock_from(hour % 24, minute) if minute < 60 else None
             ambiguous = clock is not None and hour <= 12
             text = _cut(text, found)
+        elif found := _CLOCK24.search(text):
+            clock = _clock_from(int(found.group("h")), int(found.group("m")))
+            ambiguous = 1 <= int(found.group("h")) <= 12 and not found.group("h").startswith("0")
+            text = _cut(text, found)
         elif found := (_BAJE.search(text) or _SAADE.search(text)):
             raw = found.group("h").lower()
             hour = int(raw) if raw.isdigit() else _HI_NUM[raw]
@@ -253,10 +291,6 @@ def parse_when(message: str, now: datetime) -> When:
                 hour = (hour - 1) or 12
             clock = _clock_from(hour % 24, minute) if hour <= 12 else _clock_from(hour, minute)
             ambiguous = hour <= 12
-            text = _cut(text, found)
-        elif found := _CLOCK24.search(text):
-            clock = _clock_from(int(found.group("h")), int(found.group("m")))
-            ambiguous = 1 <= int(found.group("h")) <= 12 and not found.group("h").startswith("0")
             text = _cut(text, found)
         elif found := _DOT_CLOCK.search(text):
             clock = _clock_from(int(found.group("h")), int(found.group("m")))

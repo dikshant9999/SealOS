@@ -73,10 +73,17 @@ class VoiceSession:
     def say(self, text: str) -> None:
         """Print and speak a line Seal says on its own (not a model answer)."""
         self.show(f"\nSeal: {text}")
+        self.hint_for_answer(text)
         if self.speech is not None:
             with self._muted():
                 self.speech.say(text)
                 self.speech.wait()
+
+    def hint_for_answer(self, text: str) -> None:
+        """Seal just asked a question in English ("When should I remind you?"): the answer is probably English too, so the
+        transcriber prefers English for the next clip. A question in Hindi or Hinglish (Devanagari) gives no such hint."""
+        if text.rstrip().endswith("?") and not re.search(r"[ऀ-ॿ]", text) and hasattr(self.transcriber, "hint_language"):
+            self.transcriber.hint_language = "en"
 
     def confirm(self, tool, arguments: dict) -> bool:
         """Ask a yes/no permission question aloud and listen for the answer. Anything but a clear yes is a no."""
@@ -91,7 +98,8 @@ class VoiceSession:
             if answer is not None:
                 self.show(f"You said: {heard}")
                 return answer
-        self.say("I didn't catch a clear yes, so I'll leave it.")
+        if not arguments.get("says_declined"):  # otherwise the caller says it ("Okay, I didn't set it."): only one line
+            self.say("I didn't catch a clear yes, so I'll leave it.")
         return False
 
     def deliver_reminder(self, reminder) -> None:
@@ -125,16 +133,30 @@ class VoiceSession:
         """Record one utterance and return it as text ("" if nothing was understood)."""
         self.show("\n(Listening... speak now)")
         audio = self.hear()
+        self.log_recording(audio)
         if audio is None:
             return ""
         self.show("(Got it.)")
         text, _language = self.transcriber.transcribe(audio)
         self.last_unsure = False
+        if not text.strip():
+            logger.info("Whisper heard nothing in a %.1f s recording.", len(audio) / 16000)
         if text.strip() and unsure_transcript(*getattr(self.transcriber, "last_confidence", (None, None))):
             self.last_unsure = True  # Whisper itself doubted this: noise or a mumble, not something to act on
             logger.info("Dropped a transcript Whisper was unsure about: %r", text[:60])
             return ""
         return text.strip()
+
+    def log_recording(self, audio) -> None:
+        """Write the levels of each recording to the log: an empty answer can then be explained (too quiet, cut short, or no
+        speech heard at all) instead of guessed at."""
+        report = getattr(self.mic, "last_report", None) or {}
+        if audio is None:
+            logger.info("Recording: nothing kept (%s). Room noise %.4f, start threshold %.4f, loudest sound %.4f.", report.get("result", "unknown"),
+                        report.get("noise", 0.0), report.get("threshold", 0.0), report.get("peak", 0.0))
+        else:
+            logger.info("Recording: %.1f s, peak %.3f, average %.4f (room noise %.4f, start threshold %.4f).", report.get("seconds", len(audio) / 16000),
+                        report.get("peak", 0.0), report.get("average", 0.0), report.get("noise", 0.0), report.get("threshold", 0.0))
 
     def answer(self, message: str) -> None:
         """Ask the brain and speak the answer sentence by sentence as it streams in."""
@@ -170,6 +192,7 @@ class VoiceSession:
         if self.speech is not None:
             for sentence in splitter.finish():
                 self.speech.say(sentence)
+        self.hint_for_answer(str(getattr(result, "text", "") or ""))  # "When should I remind you?" -> the next clip is probably English
         for note in result.notes():
             self.show(f"\n{note}")  # notes such as "(Used: calculator.)" are shown, not spoken
         if self.speech is not None:
@@ -239,15 +262,19 @@ def run_voice(brain, settings, *, hands_free: bool = False) -> int:
     from voice.speak import VoiceUnavailable, make_speaker
     from voice.transcribe import WhisperTranscriber
     try:
-        microphone = Microphone()
-    except (ImportError, OSError) as error:
+        from voice.listen import resolve_device
+        microphone = Microphone(resolve_device(settings.microphone))
+    except (ImportError, OSError, ValueError) as error:
         print(f"Voice mode needs a microphone and the voice extras ({error}). "
               "Install them with: python -m pip install -r requirements-voice.txt")
         return 1
     try:
         print(f"(Loading the speech model '{settings.speech_model}'. The first time it downloads, which can take a few minutes.)")
-        transcriber = WhisperTranscriber(settings.speech_model, settings.speech_device, settings.speech_language)
-        wake_transcriber = WhisperTranscriber(settings.wake_model, settings.speech_device, settings.speech_language, "Hey Seal.") \
+        transcriber = WhisperTranscriber(settings.speech_model, settings.speech_device, settings.speech_language,
+                                         languages=settings.voice_languages, fallback_model=settings.speech_fallback_model)
+        print(f"(Speech model: {transcriber.model_name} on {transcriber.device}. Microphone: {microphone.device_name or 'default'}.)")
+        wake_transcriber = WhisperTranscriber(settings.wake_model, settings.speech_device, settings.speech_language, "Hey Seal.",
+                                         languages=settings.voice_languages) \
             if hands_free else None
     except ImportError:
         print("Voice mode needs faster-whisper. Install the extras with: python -m pip install -r requirements-voice.txt")

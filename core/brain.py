@@ -881,7 +881,9 @@ class Brain:
         """Ask a yes/no question that is already worded ("Remind you on ...?"). None when there is no way to ask."""
         if self.confirm is None:
             return None
-        return bool(self.confirm(_MEMORY_QUESTION, {"what": what, "question": question}))
+        # "says_declined": the caller says what happens when the answer is not a yes ("Okay, I didn't set it."), so the voice
+        # session adds nothing of its own: one line, not two.
+        return bool(self.confirm(_MEMORY_QUESTION, {"what": what, "question": question, "says_declined": True}))
 
     def _ask(self, what: str, question_key: str | None = None, **values) -> bool:
         """Ask a yes/no question about memory. ``what`` words it in English ("Seal wants to <what>. Allow?");
@@ -1317,6 +1319,9 @@ class Brain:
         intent = detect_intent(message)
         if self.reminder_flow.pending is not None and re.fullmatch(r"\W*\d{1,2}(?::\d{2})?\W*", message):
             intent = "llm"  # "9" answering "what time?" is not a sum
+        answering_time = self.reminder_flow.pending is not None and self.reminder_flow.is_time_answer(message)
+        if answering_time:
+            intent = "llm"  # "9.38 p.m.", "nine thirty eight pm", "नौ बजकर अड़तीस मिनट": the answer to "what time?", not noise or a sum
         if intent == "llm" and self.reminder_flow.focus and (followup := reminder_followup(message)):
             intent = followup  # "delete it" right after a reminder was set, listed or rang
         if intent == "face_who" and _WHO_AM_I.search(message.lower()) and not (self.vision.enabled and self.vision.store.names()):
@@ -1343,11 +1348,11 @@ class Brain:
             return ChatResult(tool_reply, intent)
         if intent == "web" and not self.web_search_enabled:
             return ChatResult(WEB_SEARCH_DISABLED_REPLY, intent)
-        if intent == "llm" and looks_garbled(message):
+        if intent == "llm" and not answering_time and looks_garbled(message):
             return ChatResult(self._say("not_caught_ask"), intent)  # noise from speech recognition: ask again, never search or guess
-        if intent == "llm" and search_decision.is_game_move(message):
+        if intent == "llm" and not answering_time and search_decision.is_game_move(message):
             return ChatResult(self._say("chess_move"), intent)  # "pawn e5" (heard as "Bon E5"): nothing to look up or chat about
-        if intent == "llm" and self.spoken and search_decision.is_unclear_fragment(message):
+        if intent == "llm" and not answering_time and self.spoken and search_decision.is_unclear_fragment(message):
             return ChatResult(self._say("unclear_input"), intent)  # one stray word, most likely mis-heard: ask, don't guess
 
         try:

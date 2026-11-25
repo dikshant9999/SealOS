@@ -109,6 +109,17 @@
 # Language you speak in: "auto" detects it, "en" or "hi" fixes it (more accurate if you always use one).
 # speech_language = "auto"
 
+# With speech_language = "auto", detection chooses only between these languages, never Urdu or anything else. A short
+# clip or an Indian name that Whisper takes for Hindi is transcribed again as English and the better text is kept.
+# voice_languages = "en,hi"
+
+# Which microphone Seal listens to: a device number or part of its name. See them with: python -m voice.listen --list
+# Default: the Windows default input.
+# microphone = "Microphone Array"
+
+# Used when speech_model cannot be loaded (for example the graphics card's memory is full).
+# speech_fallback_model = "small"
+
 # Phrases that wake Seal in hands-free mode (python app.py --voice --hands-free), and the tiny Whisper
 # model that listens for them. Nothing is recorded or sent anywhere.
 # wake_phrases = ["hey seal", "wake up seal", "seal wake up", "i'm home seal", "daddy's home seal"]

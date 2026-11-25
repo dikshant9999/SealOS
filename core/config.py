@@ -51,6 +51,9 @@ CONFIG_FILE_KEYS = {
     "speech_model": "SEALOS_SPEECH_MODEL",
     "speech_device": "SEALOS_SPEECH_DEVICE",
     "speech_language": "SEALOS_SPEECH_LANGUAGE",
+    "voice_languages": "SEALOS_VOICE_LANGUAGES",
+    "microphone": "SEALOS_MICROPHONE",
+    "speech_fallback_model": "SEALOS_SPEECH_FALLBACK_MODEL",
     "wake_phrases": "SEALOS_WAKE_PHRASES",
     "wake_model": "SEALOS_WAKE_MODEL",
     "vision": "SEALOS_VISION",
@@ -106,6 +109,9 @@ class Settings:
     speech_model: str = "small"  # Whisper model that turns speech into text
     speech_device: str = "cpu"  # "cpu" keeps the graphics card free for the language models
     speech_language: str | None = None  # None: detect; "en" or "hi" fixes it
+    voice_languages: tuple[str, ...] = ("en", "hi")  # detection chooses only between these (never Urdu or anything else)
+    microphone: str | None = None  # input device number or part of its name (python -m voice.listen --list); None: the Windows default
+    speech_fallback_model: str | None = "small"  # used when speech_model cannot be loaded (graphics memory full)
     wake_phrases: tuple[str, ...] = DEFAULT_WAKE_PHRASES  # what wakes Seal up in hands-free mode
     wake_model: str = "tiny"  # small, fast Whisper model that listens for the wake phrases
     # Vision (Phase 6). See vision/ and sealos.example.toml.
@@ -198,6 +204,9 @@ def read_config_file(path: Path) -> dict[str, str]:
                 raise ConfigurationError(f"Each entry under [tool_permissions] in {path.name} must be \"allow\", \"ask\" or \"block\".")
             values[CONFIG_FILE_KEYS[key]] = ", ".join(f"{name}={policy}" for name, policy in value.items())
             continue
+        if key == "voice_languages" and isinstance(value, list):
+            values[CONFIG_FILE_KEYS[key]] = ", ".join(str(item) for item in value)
+            continue
         if key == "wake_phrases" and isinstance(value, list):
             if not all(isinstance(phrase, str) for phrase in value):
                 raise ConfigurationError(f"wake_phrases in {path.name} must be a list of phrases in quotes.")
@@ -283,6 +292,14 @@ def _speech_language(environment: Mapping[str, str]) -> str | None:
     if not re.fullmatch(r"[a-z]{2,3}", value):
         raise ConfigurationError("SEALOS_SPEECH_LANGUAGE must be 'auto' or a language code such as 'en' or 'hi'.")
     return value
+
+
+def _voice_languages(environment: Mapping[str, str]) -> tuple[str, ...]:
+    from voice.langid import parse_languages
+    try:
+        return parse_languages(environment.get("SEALOS_VOICE_LANGUAGES", ""))
+    except ValueError as error:
+        raise ConfigurationError(f"SEALOS_VOICE_LANGUAGES must be language codes such as 'en,hi'. {error}") from error
 
 
 def _wake_phrases(environment: Mapping[str, str]) -> tuple[str, ...]:
@@ -428,6 +445,9 @@ def load_settings(*, base_dir: Path | None = None, environ: Mapping[str, str] | 
         speech_model=_name(environment, "SEALOS_SPEECH_MODEL") or "small",
         speech_device=_choice(environment, "SEALOS_SPEECH_DEVICE", ("cpu", "cuda", "auto"), "cpu"),
         speech_language=_speech_language(environment),
+        voice_languages=_voice_languages(environment),
+        microphone=(environment.get("SEALOS_MICROPHONE", "").strip()[:80] or None),
+        speech_fallback_model=_name(environment, "SEALOS_SPEECH_FALLBACK_MODEL") or "small",
         wake_phrases=_wake_phrases(environment),
         wake_model=_name(environment, "SEALOS_WAKE_MODEL") or "tiny",
         vision_enabled=_switch(environment, "SEALOS_VISION", True),
