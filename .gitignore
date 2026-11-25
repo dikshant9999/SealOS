@@ -24,3 +24,7 @@ Thumbs.db
 
 # Personal SealOS settings (see sealos.example.toml)
 sealos.toml
+
+# Personal and large local files: voice models, face data, recorded voice clips, camera test photos, old archives
+data/
+*.tgz
